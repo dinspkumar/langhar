@@ -1,0 +1,278 @@
+<section class="sync-page" aria-labelledby="sync-page-title">
+  <header class="page-heading">
+    <div>
+      <p class="page-kicker">Operations</p>
+      <h1 id="sync-page-title">Sync &amp; backup</h1>
+      <p>
+        Pull companies, ledgers, masters, DayBook vouchers, and trial balance from Tally Prime
+        into Cloud Firestore, review past runs, or export/import portable JSON backups.
+      </p>
+    </div>
+  </header>
+
+  <div
+    class="workspace-tablist"
+    role="tablist"
+    aria-label="Sync & backup sections"
+    (keydown)="onTablistKeydown($event)"
+  >
+    <button
+      id="tab-run"
+      type="button"
+      role="tab"
+      class="workspace-tab"
+      [attr.aria-selected]="activeTab() === 'run'"
+      [tabindex]="activeTab() === 'run' ? 0 : -1"
+      (click)="setTab('run')"
+    >
+      <span class="material-symbols-outlined" aria-hidden="true">sync</span>
+      <span>Run sync</span>
+    </button>
+    <button
+      id="tab-history"
+      type="button"
+      role="tab"
+      class="workspace-tab"
+      [attr.aria-selected]="activeTab() === 'history'"
+      [tabindex]="activeTab() === 'history' ? 0 : -1"
+      (click)="setTab('history')"
+    >
+      <span class="material-symbols-outlined" aria-hidden="true">history</span>
+      <span>Run history</span>
+    </button>
+    <button
+      id="tab-backup"
+      type="button"
+      role="tab"
+      class="workspace-tab"
+      [attr.aria-selected]="activeTab() === 'backup'"
+      [tabindex]="activeTab() === 'backup' ? 0 : -1"
+      (click)="setTab('backup')"
+    >
+      <span class="material-symbols-outlined" aria-hidden="true">import_export</span>
+      <span>Backup</span>
+    </button>
+  </div>
+
+  <div role="tabpanel" [attr.aria-labelledby]="'tab-' + activeTab()">
+    @switch (activeTab()) {
+      @case ('run') {
+        <div class="sync-stack">
+          @if (generalError(); as error) {
+            <div class="alert-banner alert-error" role="alert">
+              <div class="alert-content">{{ error }}</div>
+              <button
+                class="alert-close"
+                type="button"
+                (click)="generalError.set(null)"
+                aria-label="Dismiss"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">close</span>
+              </button>
+            </div>
+          }
+
+          <section class="panel sync-readiness-panel" aria-label="Connection readiness">
+            <div class="readiness-row">
+              <div class="readiness-item">
+                <span
+                  class="material-symbols-outlined"
+                  [class.step-done]="dbConfigService.isConfigured()"
+                  [class.step-next]="!dbConfigService.isConfigured()"
+                  aria-hidden="true"
+                >
+                  {{ dbConfigService.isConfigured() ? 'check_circle' : 'radio_button_unchecked' }}
+                </span>
+                <div>
+                  <strong>Firestore target</strong>
+                  @if (dbConfigService.config(); as cfg) {
+                    @if (cfg.configured) {
+                      <span>
+                        {{ cfg.mode === 'emulator' ? 'Emulator ' + cfg.emulator_host : 'Cloud' }} ·
+                        {{ cfg.project_id }}
+                      </span>
+                    } @else {
+                      <span>Not configured</span>
+                    }
+                  }
+                </div>
+              </div>
+
+              <div class="readiness-item">
+                <span
+                  class="material-symbols-outlined"
+                  [class.step-done]="tallyConfigService.isConfigured()"
+                  [class.step-next]="!tallyConfigService.isConfigured()"
+                  aria-hidden="true"
+                >
+                  {{ tallyConfigService.isConfigured() ? 'check_circle' : 'radio_button_unchecked' }}
+                </span>
+                <div>
+                  <strong>Tally Prime</strong>
+                  @if (tallyConfigService.config(); as cfg) {
+                    @if (cfg.configured) {
+                      <span>
+                        {{ cfg.host }}:{{ cfg.port }}
+                        @if (cfg.company) { · {{ cfg.company }} }
+                      </span>
+                    } @else {
+                      <span>Not configured</span>
+                    }
+                  }
+                </div>
+              </div>
+
+              <a
+                class="button button-quiet button-small"
+                routerLink="/settings"
+                [queryParams]="{ tab: 'connections' }"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+                Configure
+              </a>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="sync-run-title">
+            <header class="panel-header">
+              <h2 class="panel-title" id="sync-run-title">Sync date window</h2>
+              <p class="panel-subtitle">
+                Vouchers are pulled month by month over this window. Masters and ledgers always sync
+                in full and update in place.
+              </p>
+            </header>
+            <div class="panel-content sync-runner-body">
+              <div class="date-preset-chips" aria-label="Quick date window presets">
+                <button
+                  class="filter-pill"
+                  type="button"
+                  [disabled]="isRunning() || starting()"
+                  (click)="applyWindowPreset('fy')"
+                >
+                  Current FY (from 1 Apr)
+                </button>
+                <button
+                  class="filter-pill"
+                  type="button"
+                  [disabled]="isRunning() || starting()"
+                  (click)="applyWindowPreset('month')"
+                >
+                  This month
+                </button>
+                <button
+                  class="filter-pill"
+                  type="button"
+                  [disabled]="isRunning() || starting()"
+                  (click)="applyWindowPreset('last30')"
+                >
+                  Last 30 days
+                </button>
+              </div>
+
+              <div class="sync-window">
+                <div class="sync-window-field">
+                  <label class="field-label" for="sync-from">From</label>
+                  <input
+                    id="sync-from"
+                    type="date"
+                    [ngModel]="fromDate()"
+                    (ngModelChange)="fromDate.set($event)"
+                    [disabled]="isRunning() || starting()"
+                  />
+                </div>
+                <div class="sync-window-field">
+                  <label class="field-label" for="sync-to">To</label>
+                  <input
+                    id="sync-to"
+                    type="date"
+                    [ngModel]="toDate()"
+                    (ngModelChange)="toDate.set($event)"
+                    [disabled]="isRunning() || starting()"
+                  />
+                </div>
+                <button type="button" [disabled]="!canStart()" (click)="start()">
+                  @if (starting()) {
+                    <span class="spinner spinner-light" aria-hidden="true"></span> Starting…
+                  } @else if (isRunning()) {
+                    <span class="spinner spinner-light" aria-hidden="true"></span> Syncing…
+                  } @else {
+                    <span class="material-symbols-outlined" aria-hidden="true">sync</span> Start
+                    sync
+                  }
+                </button>
+              </div>
+
+              @if (blockedHint(); as hint) {
+                <p class="sync-hint" role="status">{{ hint }}</p>
+              }
+            </div>
+          </section>
+
+          @if (currentRun(); as run) {
+            <section class="panel" aria-labelledby="sync-progress-title">
+              <header class="panel-header sync-run-header">
+                <div>
+                  <h2 class="panel-title" id="sync-progress-title">
+                    Run #{{ run.id }}
+                    <span class="status-pill status-{{ run.status }}">
+                      @if (run.status === 'running') {
+                        <span class="spinner spinner-pill" aria-hidden="true"></span>
+                      }
+                      {{ statusLabel(run.status) }}
+                    </span>
+                  </h2>
+                  <p class="panel-subtitle">
+                    @if (run.company_name) {
+                      {{ run.company_name }} ·
+                    }
+                    {{ run.from_date }} → {{ run.to_date }} · Tally {{ run.tally_host }}:{{
+                      run.tally_port
+                    }}
+                  </p>
+                </div>
+                <p class="sync-run-times">
+                  Started {{ formatDateTime(run.started_at) }}
+                  @if (run.finished_at) {
+                    <br />Finished {{ formatDateTime(run.finished_at) }}
+                  }
+                </p>
+              </header>
+              <div class="panel-content">
+                @if (run.error) {
+                  <div class="alert-banner alert-error sync-alert" role="alert">
+                    <div class="alert-content">{{ run.error }}</div>
+                  </div>
+                }
+                <app-sync-steps [steps]="run.steps" />
+              </div>
+            </section>
+          } @else if (loadingLastRun()) {
+            <section class="panel" aria-label="Loading last sync run">
+              <div class="panel-content sync-loading" role="status" aria-live="polite">
+                <span class="spinner" aria-hidden="true"></span> Checking for previous runs…
+              </div>
+            </section>
+          } @else {
+            <section class="panel" aria-label="No sync runs yet">
+              <div class="panel-content sync-empty">
+                <span class="material-symbols-outlined step-todo" aria-hidden="true">circle</span>
+                <span><strong>No sync runs yet</strong> — start your first sync above.</span>
+              </div>
+            </section>
+          }
+        </div>
+      }
+
+      @case ('history') {
+        <app-sync-history-panel
+          [refreshTrigger]="historyRefreshTick()"
+          (startSyncRequested)="setTab('run')"
+        />
+      }
+
+      @case ('backup') {
+        <app-backup-panel />
+      }
+    }
+  </div>
+</section>

@@ -1,0 +1,51 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
+.data-page {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+}
+
+.data-counts-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.data-count-card {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  box-shadow: none;
+}
+
+.data-count-label {
+  color: var(--muted);
+  font-size: 0.64rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.data-count-value {
+  color: var(--text-strong);
+  font-size: 1.28rem;
+  font-weight: 740;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1100px) {
+  .data-counts-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .data-counts-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

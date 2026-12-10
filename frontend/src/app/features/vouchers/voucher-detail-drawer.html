@@ -1,0 +1,165 @@
+<dialog
+  #drawerDialog
+  class="voucher-drawer-dialog"
+  closedby="any"
+  aria-labelledby="drawer-voucher-title"
+  (close)="onNativeClose()"
+>
+  @if (voucher(); as v) {
+    <div class="voucher-drawer-shell">
+      <header class="voucher-drawer-header">
+        <div>
+          <p class="page-kicker">Voucher details</p>
+          <h1 id="drawer-voucher-title">{{ v.voucher_number || 'Voucher' }}</h1>
+          <p>
+            {{ getPartyDisplayName(v) }} · {{ v.date || '—' }} ·
+            {{ v.voucher_type || 'Voucher' }}
+          </p>
+        </div>
+        <button
+          class="button button-quiet drawer-close"
+          type="button"
+          (click)="requestClose()"
+          aria-label="Close voucher details"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">close</span>
+        </button>
+      </header>
+
+      <div class="voucher-drawer-content">
+        <section class="voucher-detail-summary" aria-label="Voucher information">
+          <div>
+            <span>Total amount</span>
+            <strong>₹{{ getVoucherTotal(v) | number: '1.2-2' }}</strong>
+          </div>
+          <div>
+            <span>Vehicle</span>
+            <strong>{{ hasVehicleNumber(v) ? v.vehicle_number : 'Not specified' }}</strong>
+          </div>
+          <div>
+            <span>State</span>
+            <strong>{{ v.party?.state || 'N/A' }}</strong>
+          </div>
+          <div>
+            <span>Party GSTIN</span>
+            <strong class="mono">{{ v.party?.gstin || 'Unregistered' }}</strong>
+          </div>
+          @if (v.reference) {
+            <div>
+              <span>Delivery Note</span>
+              <strong>{{ v.reference }}</strong>
+            </div>
+          }
+          <div>
+            <span>Invoice No.</span>
+            <strong class="mono">{{ v.voucher_number || 'N/A' }}</strong>
+          </div>
+        </section>
+
+        @if (v.narration) {
+          <p class="voucher-narration"><strong>Narration:</strong> {{ v.narration }}</p>
+        }
+
+        <section class="voucher-detail-section">
+          <header>
+            <h2>Inventory line items</h2>
+            <span>{{ getVoucherItems(v).length }}</span>
+          </header>
+          @if (getVoucherItems(v).length) {
+            <div class="voucher-line-list">
+              @for (item of getVoucherItems(v); track $index) {
+                <article class="voucher-line-item">
+                  <div>
+                    <strong>{{ item.item_name }}</strong>
+                    <small>
+                      {{ item.billed_qty || item.quantity + ' ' + (item.unit || '') }} · ₹{{
+                        item.rate | number: '1.2-2'
+                      }}
+                      per unit
+                    </small>
+                    @if (item.batches?.length) {
+                      <small class="voucher-batch-info">
+                        @for (batch of item.batches; track $index) {
+                          {{ batch.batch_name }} ({{ batch.godown_name }}){{ !$last ? ', ' : '' }}
+                        }
+                      </small>
+                    }
+                  </div>
+                  <strong class="voucher-line-amount">₹{{ item.amount | number: '1.2-2' }}</strong>
+                </article>
+              }
+            </div>
+          } @else {
+            <p class="voucher-detail-empty">No inventory line items recorded.</p>
+          }
+        </section>
+
+        <section class="voucher-detail-section">
+          <header>
+            <h2>Ledger allocations and tax</h2>
+            <span>{{ v.ledger_entries?.length || 0 }}</span>
+          </header>
+          @if (v.ledger_entries?.length) {
+            <div class="voucher-ledger-list">
+              @for (ledger of v.ledger_entries; track $index) {
+                <div>
+                  <span>{{ ledger.ledger_name }}</span>
+                  <strong>₹{{ ledger.amount | number: '1.2-2' }}</strong>
+                </div>
+              }
+            </div>
+          } @else {
+            <p class="voucher-detail-empty">No ledger entries recorded.</p>
+          }
+        </section>
+
+        <details class="voucher-technical-details">
+          <summary>Tally record identifiers</summary>
+          <p>GUID <code>{{ v.guid || 'N/A' }}</code></p>
+        </details>
+      </div>
+
+      <footer class="voucher-drawer-actions">
+        <button
+          class="button document-action-button"
+          [class.is-loading]="activePdfAction() === 'download-invoice'"
+          type="button"
+          (click)="downloadInvoice.emit(v)"
+          [disabled]="isGeneratingPdf()"
+          [attr.aria-busy]="activePdfAction() === 'download-invoice'"
+        >
+          <span class="document-action-label">
+            <span class="material-symbols-outlined" aria-hidden="true">download</span>Download
+            invoice
+          </span>
+          @if (activePdfAction() === 'download-invoice') {
+            <span class="document-action-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </span>
+          }
+        </button>
+        <button
+          class="button button-quiet document-action-button"
+          [class.is-loading]="activePdfAction() === 'download-delivery-note'"
+          type="button"
+          (click)="downloadDeliveryNote.emit(v)"
+          [disabled]="isGeneratingPdf() || !hasVehicleNumber(v)"
+          [attr.title]="
+            hasVehicleNumber(v) ? null : 'Add a vehicle number to generate a delivery note'
+          "
+          [attr.aria-busy]="activePdfAction() === 'download-delivery-note'"
+        >
+          <span class="document-action-label">
+            <span class="material-symbols-outlined" aria-hidden="true">download</span>Download
+            Delivery Note
+          </span>
+          @if (activePdfAction() === 'download-delivery-note') {
+            <span class="document-action-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </span>
+          }
+        </button>
+      </footer>
+    </div>
+  }
+</dialog>

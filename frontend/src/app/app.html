@@ -1,0 +1,125 @@
+<div class="app-layout">
+  <aside class="app-sidebar" aria-label="Application sidebar">
+    <a class="brand-section" [routerLink]="['/vouchers']" aria-label="Langhar home">
+      <img src="assets/langhar-logo.jpg" alt="" class="brand-logo-img" />
+      <span class="brand-text-group">
+        <strong class="brand-title">LANGHAR</strong>
+        <span class="brand-subtitle">Tally · Firestore</span>
+      </span>
+    </a>
+
+    <nav class="sidebar-nav" aria-label="Main navigation">
+      <div class="sidebar-nav-group">
+        <span class="sidebar-caption">Workspace</span>
+        <a
+          class="nav-module-btn"
+          [routerLink]="['/vouchers']"
+          routerLinkActive="active"
+          ariaCurrentWhen="page"
+        >
+          <span class="material-symbols-outlined nav-icon" aria-hidden="true">receipt_long</span>
+          <span>Vouchers &amp; invoices</span>
+        </a>
+        <a
+          class="nav-module-btn"
+          [routerLink]="['/data']"
+          routerLinkActive="active"
+          ariaCurrentWhen="page"
+        >
+          <span class="material-symbols-outlined nav-icon" aria-hidden="true">analytics</span>
+          <span>Accounting &amp; masters</span>
+        </a>
+      </div>
+
+      <div class="sidebar-nav-group">
+        <span class="sidebar-caption">Operations</span>
+        <a
+          class="nav-module-btn"
+          [routerLink]="['/sync']"
+          routerLinkActive="active"
+          ariaCurrentWhen="page"
+        >
+          <span class="material-symbols-outlined nav-icon" aria-hidden="true">sync</span>
+          <span>Sync &amp; backup</span>
+        </a>
+        <a
+          class="nav-module-btn"
+          [routerLink]="['/settings']"
+          routerLinkActive="active"
+          ariaCurrentWhen="page"
+        >
+          <span class="material-symbols-outlined nav-icon" aria-hidden="true">tune</span>
+          <span>Settings</span>
+        </a>
+      </div>
+    </nav>
+
+    <div class="sidebar-footer">
+      <a
+        class="sidebar-health"
+        [class.health-online]="dbConfigService.isConfigured()"
+        [routerLink]="['/settings']"
+        [queryParams]="{ tab: 'connections' }"
+        aria-live="polite"
+      >
+        <span class="header-health-dot" aria-hidden="true"></span>
+        <span class="sidebar-health-text">
+          @if (dbConfigService.config(); as config) {
+            @if (config.configured) {
+              {{ config.mode === 'emulator' ? 'Emulator' : 'Firestore' }} · {{ config.project_id }}
+            } @else {
+              Firestore not configured
+            }
+          } @else {
+            Checking Firestore…
+          }
+        </span>
+      </a>
+      <a
+        class="sidebar-health"
+        [class.health-online]="tallyConfigService.isConfigured()"
+        [routerLink]="['/settings']"
+        [queryParams]="{ tab: 'connections' }"
+        aria-live="polite"
+      >
+        <span class="header-health-dot" aria-hidden="true"></span>
+        <span class="sidebar-health-text">
+          @if (tallyConfigService.config(); as config) {
+            @if (config.configured) {
+              {{ config.company || config.host + ':' + config.port }}
+            } @else {
+              Tally not configured
+            }
+          } @else {
+            Checking Tally…
+          }
+        </span>
+      </a>
+    </div>
+  </aside>
+
+  <div class="app-frame">
+    <main class="main-content">
+      <router-outlet />
+    </main>
+  </div>
+
+  <nav class="mobile-nav" aria-label="Main navigation">
+    <a [routerLink]="['/vouchers']" routerLinkActive="active" ariaCurrentWhen="page">
+      <span class="material-symbols-outlined" aria-hidden="true">receipt_long</span>
+      <span>Vouchers</span>
+    </a>
+    <a [routerLink]="['/data']" routerLinkActive="active" ariaCurrentWhen="page">
+      <span class="material-symbols-outlined" aria-hidden="true">analytics</span>
+      <span>Accounting</span>
+    </a>
+    <a [routerLink]="['/sync']" routerLinkActive="active" ariaCurrentWhen="page">
+      <span class="material-symbols-outlined" aria-hidden="true">sync</span>
+      <span>Sync</span>
+    </a>
+    <a [routerLink]="['/settings']" routerLinkActive="active" ariaCurrentWhen="page">
+      <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+      <span>Settings</span>
+    </a>
+  </nav>
+</div>

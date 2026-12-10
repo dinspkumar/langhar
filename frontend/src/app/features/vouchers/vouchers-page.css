@@ -1,0 +1,219 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
+.vouchers-page {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+}
+
+.voucher-refresh-group {
+  display: grid;
+  justify-items: end;
+  gap: 3px;
+}
+
+.voucher-refresh-button {
+  min-height: 40px;
+  border-radius: 8px;
+  padding-inline: 0.95rem;
+}
+
+.voucher-last-updated {
+  color: var(--muted);
+  font-size: 0.64rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Compact 4-column KPI strip */
+.voucher-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.kpi-card {
+  display: grid;
+  gap: 2px;
+  padding: 12px 15px;
+  box-shadow: none;
+}
+
+.kpi-card-highlight {
+  border-color: #e4d3a7;
+  background: #fffdf8;
+}
+
+.kpi-label {
+  color: var(--muted);
+  font-size: 0.65rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.kpi-value {
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: clamp(1.05rem, 1.45vw, 1.32rem);
+  font-weight: 740;
+  letter-spacing: -0.03em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kpi-card-highlight .kpi-value {
+  color: var(--accent);
+}
+
+.kpi-meta {
+  color: var(--muted);
+  font-size: 0.65rem;
+}
+
+/* Compact filter bar */
+.voucher-filters-body {
+  display: grid;
+  gap: 10px;
+  padding: 14px 18px;
+}
+
+.voucher-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.voucher-search-input {
+  flex: 1 1 20rem;
+}
+
+.voucher-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+
+.custom-date-range {
+  display: grid;
+  width: min(100%, 560px);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  padding: 12px;
+  background: var(--surface-subtle);
+}
+
+.date-range-field {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.date-range-field input {
+  width: 100%;
+}
+
+.date-range-connector {
+  display: grid;
+  min-height: 40px;
+  place-items: center;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.voucher-item-count {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
+  border: 1px solid #eee8d9;
+  border-radius: 999px;
+  padding: 0 0.55rem;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.document-action-button {
+  position: relative;
+}
+
+.document-action-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.document-action-button.is-loading .document-action-label {
+  visibility: hidden;
+}
+
+.document-action-dots {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.document-action-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.3;
+  animation: document-action-dot-pulse 1s ease-in-out infinite;
+}
+
+.document-action-dots span:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.document-action-dots span:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+@keyframes document-action-dot-pulse {
+  0%,
+  80%,
+  100% {
+    opacity: 0.3;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+
+.document-action-button:disabled.is-loading {
+  opacity: 1;
+  cursor: wait;
+}
+
+@media (max-width: 960px) {
+  .voucher-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .custom-date-range {
+    width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .date-range-connector {
+    display: none;
+  }
+}

@@ -1,0 +1,549 @@
+@if (loading()) {
+  <app-page-gate
+    mode="loading"
+    kicker="Vouchers & invoices"
+    title="Loading your vouchers"
+    message="Reading synced vouchers from Cloud Firestore."
+    icon="receipt_long"
+    hint="This usually takes a moment."
+  />
+} @else if (loadError(); as error) {
+  <app-page-gate
+    mode="error"
+    kicker="Vouchers & invoices"
+    title="Could not load vouchers"
+    [message]="error"
+    hint="Sync vouchers from Tally first if you have not run a sync yet."
+  >
+    @if (!dbConfigService.isConfigured()) {
+      <a class="button" routerLink="/settings" [queryParams]="{ tab: 'connections' }">
+        <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+        Check connections
+      </a>
+    } @else {
+      <button type="button" (click)="loadVouchers()">
+        <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+        Try again
+      </button>
+    }
+  </app-page-gate>
+} @else if (tallyDataService.vouchers().length === 0) {
+  <app-page-gate
+    mode="empty"
+    kicker="Vouchers & invoices"
+    title="No synced vouchers yet"
+    message="Run a sync from Tally Prime to pull vouchers into Firestore, then browse them and generate invoice or delivery-note PDFs here."
+    icon="receipt_long"
+  >
+    <a class="button" routerLink="/sync">
+      <span class="material-symbols-outlined" aria-hidden="true">sync</span>
+      Sync from Tally
+    </a>
+    <button class="button-quiet" type="button" (click)="loadVouchers()">
+      <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+      Refresh
+    </button>
+  </app-page-gate>
+} @else {
+  <section class="vouchers-page" aria-labelledby="vouchers-title">
+    <header class="page-heading">
+      <div>
+        <p class="page-kicker">Workspace</p>
+        <h1 id="vouchers-title">Vouchers &amp; invoices</h1>
+        <p>Browse synced Tally vouchers, inspect line items, and generate invoice or delivery-note PDFs.</p>
+      </div>
+      <div class="page-heading-actions">
+        <a
+          class="button button-quiet"
+          routerLink="/settings"
+          [queryParams]="{ tab: 'invoice' }"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">description</span>
+          Invoice profile
+        </a>
+        <div class="voucher-refresh-group">
+          <button
+            class="voucher-refresh-button"
+            type="button"
+            (click)="loadVouchers()"
+            [disabled]="loading()"
+          >
+            <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+            Refresh
+          </button>
+          @if (lastLoadedAt(); as updatedAt) {
+            <span class="voucher-last-updated" aria-live="polite">
+              Loaded
+              <time [attr.datetime]="updatedAt.toISOString()">{{
+                updatedAt | date: 'MMM d, h:mm a'
+              }}</time>
+            </span>
+          }
+        </div>
+      </div>
+    </header>
+
+    @if (pdfError(); as err) {
+      <div class="alert-banner alert-error" role="alert">
+        <span class="material-symbols-outlined" aria-hidden="true">error</span>
+        <div class="alert-content">{{ err }}</div>
+        <button
+          class="alert-close"
+          type="button"
+          (click)="pdfError.set(null)"
+          aria-label="Dismiss"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">close</span>
+        </button>
+      </div>
+    }
+
+    <section class="voucher-kpi-strip" aria-label="Voucher summary">
+      <article class="panel kpi-card">
+        <span class="kpi-label">Matching vouchers</span>
+        <strong class="kpi-value">{{ filteredVouchers().length }}</strong>
+        <span class="kpi-meta">of {{ tallyDataService.vouchers().length }} synced</span>
+      </article>
+      <article class="panel kpi-card kpi-card-highlight">
+        <span class="kpi-label">Gross value</span>
+        <strong class="kpi-value">₹{{ totalVouchersAmount() | number: '1.2-2' }}</strong>
+        <span class="kpi-meta">filtered total</span>
+      </article>
+      <article class="panel kpi-card">
+        <span class="kpi-label">Average voucher</span>
+        <strong class="kpi-value">₹{{ averageVoucherAmount() | number: '1.2-2' }}</strong>
+        <span class="kpi-meta">per record</span>
+      </article>
+      <article class="panel kpi-card">
+        <span class="kpi-label">Parties &amp; vehicles</span>
+        <strong class="kpi-value">{{ distinctPartiesCount() }}</strong>
+        <span class="kpi-meta">{{ vehiclesCount() }} with vehicle no.</span>
+      </article>
+    </section>
+
+    <section class="panel voucher-filters-panel" aria-label="Filter vouchers">
+      <div class="voucher-filters-body">
+        <div class="voucher-search-row">
+          <div class="search-field voucher-search-input">
+            <label class="field-label" for="voucher-search">Search</label>
+            <input
+              id="voucher-search"
+              type="search"
+              placeholder="Voucher no., type, party, vehicle, GSTIN, or item"
+              [ngModel]="voucherSearch()"
+              (ngModelChange)="voucherSearch.set($event); currentPage.set(1)"
+            />
+            @if (voucherSearch()) {
+              <button
+                class="button button-quiet button-small"
+                type="button"
+                aria-label="Clear search"
+                (click)="voucherSearch.set(''); searchQuery.set(''); currentPage.set(1)"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">close</span>Clear
+              </button>
+            }
+          </div>
+
+          @if (activeFilterCount() > 0) {
+            <button
+              class="button-quiet button-small"
+              type="button"
+              (click)="resetAllFilters()"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">filter_alt_off</span>
+              Clear {{ activeFilterCount() }} {{ activeFilterCount() === 1 ? 'filter' : 'filters' }}
+            </button>
+          }
+        </div>
+
+        <div class="voucher-chips-row">
+          @if (tallyDataService.voucherTypes().length > 1) {
+            <div class="date-preset-chips" aria-label="Filter by voucher type">
+              <button
+                class="filter-pill"
+                [class.active]="filterVoucherType() === 'all'"
+                [attr.aria-pressed]="filterVoucherType() === 'all'"
+                type="button"
+                (click)="setVoucherTypeFilter('all')"
+              >
+                All types
+              </button>
+              @for (vType of tallyDataService.voucherTypes(); track vType) {
+                <button
+                  class="filter-pill"
+                  [class.active]="filterVoucherType() === vType"
+                  [attr.aria-pressed]="filterVoucherType() === vType"
+                  type="button"
+                  (click)="setVoucherTypeFilter(vType)"
+                >
+                  {{ vType }}
+                </button>
+              }
+            </div>
+          }
+
+          <div class="date-preset-chips" aria-label="Filter vouchers by date">
+            <button
+              class="filter-pill"
+              [class.active]="filterDatePreset() === 'all'"
+              [attr.aria-pressed]="filterDatePreset() === 'all'"
+              type="button"
+              (click)="setDateFilterPreset('all')"
+            >
+              All dates
+            </button>
+            <button
+              class="filter-pill"
+              [class.active]="filterDatePreset() === 'today'"
+              [attr.aria-pressed]="filterDatePreset() === 'today'"
+              type="button"
+              (click)="setDateFilterPreset('today')"
+            >
+              Today
+            </button>
+            <button
+              class="filter-pill"
+              [class.active]="filterDatePreset() === 'yesterday'"
+              [attr.aria-pressed]="filterDatePreset() === 'yesterday'"
+              type="button"
+              (click)="setDateFilterPreset('yesterday')"
+            >
+              Yesterday
+            </button>
+            <button
+              class="filter-pill"
+              [class.active]="filterDatePreset() === 'week'"
+              [attr.aria-pressed]="filterDatePreset() === 'week'"
+              type="button"
+              (click)="setDateFilterPreset('week')"
+            >
+              Last 7 days
+            </button>
+            <button
+              class="filter-pill"
+              [class.active]="filterDatePreset() === 'month'"
+              [attr.aria-pressed]="filterDatePreset() === 'month'"
+              type="button"
+              (click)="setDateFilterPreset('month')"
+            >
+              This month
+            </button>
+            <button
+              class="filter-pill"
+              [class.active]="filterDatePreset() === 'fy'"
+              [attr.aria-pressed]="filterDatePreset() === 'fy'"
+              type="button"
+              (click)="setDateFilterPreset('fy')"
+            >
+              Financial year
+            </button>
+            <button
+              class="filter-pill"
+              [class.active]="filterDatePreset() === 'custom'"
+              [attr.aria-pressed]="filterDatePreset() === 'custom'"
+              type="button"
+              (click)="setDateFilterPreset('custom')"
+            >
+              Custom range
+            </button>
+          </div>
+        </div>
+
+        @if (filterDatePreset() === 'custom') {
+          <div class="custom-date-range" role="group" aria-label="Custom voucher date range">
+            <div class="date-range-field">
+              <label class="field-label" for="voucher-from-date">From date</label>
+              <input
+                id="voucher-from-date"
+                type="date"
+                [max]="filterToDate() || null"
+                [ngModel]="filterFromDate()"
+                (ngModelChange)="filterFromDate.set($event); currentPage.set(1)"
+              />
+            </div>
+            <span class="date-range-connector" aria-hidden="true">to</span>
+            <div class="date-range-field">
+              <label class="field-label" for="voucher-to-date">To date</label>
+              <input
+                id="voucher-to-date"
+                type="date"
+                [min]="filterFromDate() || null"
+                [ngModel]="filterToDate()"
+                (ngModelChange)="filterToDate.set($event); currentPage.set(1)"
+              />
+            </div>
+          </div>
+        }
+      </div>
+    </section>
+
+    <section class="panel voucher-records-panel" aria-labelledby="voucher-records-title">
+      <header class="panel-header-split">
+        <div>
+          <h2 class="panel-title" id="voucher-records-title">Voucher records</h2>
+          <p class="panel-subtitle">{{ filteredVouchers().length }} matching voucher(s)</p>
+        </div>
+      </header>
+      <div class="table-scroll" tabindex="0" role="region" aria-labelledby="voucher-records-title">
+        <table class="data-table data-table-wide">
+          <thead>
+            <tr>
+              <th
+                [attr.aria-sort]="
+                  sortField() === 'date'
+                    ? sortOrder() === 'asc'
+                      ? 'ascending'
+                      : 'descending'
+                    : 'none'
+                "
+              >
+                <button class="sort-button" type="button" (click)="setSort('date')">
+                  Date
+                  <span class="material-symbols-outlined" aria-hidden="true">{{
+                    sortField() === 'date'
+                      ? sortOrder() === 'asc'
+                        ? 'arrow_upward'
+                        : 'arrow_downward'
+                      : 'unfold_more'
+                  }}</span>
+                </button>
+              </th>
+              <th
+                [attr.aria-sort]="
+                  sortField() === 'voucher_number'
+                    ? sortOrder() === 'asc'
+                      ? 'ascending'
+                      : 'descending'
+                    : 'none'
+                "
+              >
+                <button class="sort-button" type="button" (click)="setSort('voucher_number')">
+                  Voucher
+                  <span class="material-symbols-outlined" aria-hidden="true">{{
+                    sortField() === 'voucher_number'
+                      ? sortOrder() === 'asc'
+                        ? 'arrow_upward'
+                        : 'arrow_downward'
+                      : 'unfold_more'
+                  }}</span>
+                </button>
+              </th>
+              <th
+                [attr.aria-sort]="
+                  sortField() === 'party'
+                    ? sortOrder() === 'asc'
+                      ? 'ascending'
+                      : 'descending'
+                    : 'none'
+                "
+              >
+                <button class="sort-button" type="button" (click)="setSort('party')">
+                  Party
+                  <span class="material-symbols-outlined" aria-hidden="true">{{
+                    sortField() === 'party'
+                      ? sortOrder() === 'asc'
+                        ? 'arrow_upward'
+                        : 'arrow_downward'
+                      : 'unfold_more'
+                  }}</span>
+                </button>
+              </th>
+              <th>Vehicle</th>
+              <th
+                [attr.aria-sort]="
+                  sortField() === 'items'
+                    ? sortOrder() === 'asc'
+                      ? 'ascending'
+                      : 'descending'
+                    : 'none'
+                "
+              >
+                <button class="sort-button" type="button" (click)="setSort('items')">
+                  Items
+                  <span class="material-symbols-outlined" aria-hidden="true">{{
+                    sortField() === 'items'
+                      ? sortOrder() === 'asc'
+                        ? 'arrow_upward'
+                        : 'arrow_downward'
+                      : 'unfold_more'
+                  }}</span>
+                </button>
+              </th>
+              <th
+                class="amount-heading"
+                [attr.aria-sort]="
+                  sortField() === 'amount'
+                    ? sortOrder() === 'asc'
+                      ? 'ascending'
+                      : 'descending'
+                    : 'none'
+                "
+              >
+                <button class="sort-button" type="button" (click)="setSort('amount')">
+                  Amount
+                  <span class="material-symbols-outlined" aria-hidden="true">{{
+                    sortField() === 'amount'
+                      ? sortOrder() === 'asc'
+                        ? 'arrow_upward'
+                        : 'arrow_downward'
+                      : 'unfold_more'
+                  }}</span>
+                </button>
+              </th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (
+              voucher of paginatedVouchers();
+              track voucher.external_id || voucher.guid || voucher.voucher_number + $index
+            ) {
+              @let itemCount = getVoucherItems(voucher).length;
+              <tr>
+                <td class="mono">{{ voucher.date || '—' }}</td>
+                <td>
+                  <strong class="mono">{{ voucher.voucher_number || '—' }}</strong>
+                  @if (voucher.voucher_type) {
+                    <small>{{ voucher.voucher_type }}</small>
+                  }
+                </td>
+                <td>
+                  <strong>{{ getPartyDisplayName(voucher) }}</strong>
+                  @if (
+                    voucher.party?.ledger_name &&
+                    voucher.party?.name &&
+                    voucher.party?.ledger_name !== voucher.party?.name
+                  ) {
+                    <small>{{ voucher.party?.ledger_name }}</small>
+                  }
+                </td>
+                <td class="mono">
+                  {{ hasVehicleNumber(voucher) ? voucher.vehicle_number : '—' }}
+                </td>
+                <td>
+                  <span class="voucher-item-count"
+                    >{{ itemCount }} {{ itemCount === 1 ? 'item' : 'items' }}</span
+                  >
+                </td>
+                <td class="amount-cell">₹{{ getVoucherTotal(voucher) | number: '1.2-2' }}</td>
+                <td class="table-actions">
+                  <button
+                    class="button button-small"
+                    type="button"
+                    (click)="openVoucherDetail(voucher)"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">visibility</span>Details
+                  </button>
+                  <button
+                    class="button button-small button-quiet document-action-button"
+                    [class.is-loading]="isGeneratingPdfFor('view-invoice', voucher)"
+                    type="button"
+                    (click)="viewVoucherPdf(voucher)"
+                    [disabled]="isGeneratingPdf()"
+                    [attr.aria-busy]="isGeneratingPdfFor('view-invoice', voucher)"
+                  >
+                    <span class="document-action-label">
+                      <span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span
+                      >Invoice
+                    </span>
+                    @if (isGeneratingPdfFor('view-invoice', voucher)) {
+                      <span class="document-action-dots" aria-hidden="true">
+                        <span></span><span></span><span></span>
+                      </span>
+                    }
+                  </button>
+                  <button
+                    class="button button-small button-quiet document-action-button"
+                    [class.is-loading]="isGeneratingPdfFor('view-delivery-note', voucher)"
+                    type="button"
+                    (click)="viewVoucherDeliveryNote(voucher)"
+                    [disabled]="isGeneratingPdf() || !hasVehicleNumber(voucher)"
+                    [attr.title]="
+                      hasVehicleNumber(voucher)
+                        ? null
+                        : 'Add a vehicle number to generate a delivery note'
+                    "
+                    [attr.aria-busy]="isGeneratingPdfFor('view-delivery-note', voucher)"
+                  >
+                    <span class="document-action-label">
+                      <span class="material-symbols-outlined" aria-hidden="true">local_shipping</span
+                      >Delivery Note
+                    </span>
+                    @if (isGeneratingPdfFor('view-delivery-note', voucher)) {
+                      <span class="document-action-dots" aria-hidden="true">
+                        <span></span><span></span><span></span>
+                      </span>
+                    }
+                  </button>
+                </td>
+              </tr>
+            } @empty {
+              <tr>
+                <td colspan="7" class="empty-table-state">No records match these filters.</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+      @if (filteredVouchers().length > 0) {
+        <footer class="table-footer">
+          <span>
+            Showing <strong>{{ (currentPage() - 1) * pageSize() + 1 }}</strong
+            >–<strong>{{
+              currentPage() * pageSize() > filteredVouchers().length
+                ? filteredVouchers().length
+                : currentPage() * pageSize()
+            }}</strong>
+            of <strong>{{ filteredVouchers().length }}</strong> vouchers
+          </span>
+          <div class="pagination-controls">
+            <label>
+              Rows
+              <select [ngModel]="pageSize()" (ngModelChange)="setPageSize(+$event)">
+                <option [ngValue]="15">15</option>
+                <option [ngValue]="25">25</option>
+                <option [ngValue]="50">50</option>
+                <option [ngValue]="100">100</option>
+                <option [ngValue]="200">200</option>
+              </select>
+            </label>
+            <button
+              class="button button-small button-quiet"
+              type="button"
+              (click)="prevPage()"
+              [disabled]="currentPage() <= 1"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">chevron_left</span>Previous
+            </button>
+            <span class="page-count">{{ currentPage() }} / {{ totalPages() }}</span>
+            <button
+              class="button button-small button-quiet"
+              type="button"
+              (click)="nextPage()"
+              [disabled]="currentPage() >= totalPages()"
+            >
+              Next<span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
+            </button>
+          </div>
+        </footer>
+      }
+    </section>
+
+    <app-voucher-detail-drawer
+      [voucher]="selectedVoucher()"
+      [isGeneratingPdf]="isGeneratingPdf()"
+      [activePdfAction]="drawerPdfAction()"
+      (closed)="closeVoucherDetail()"
+      (downloadInvoice)="downloadVoucherPdf($event)"
+      (downloadDeliveryNote)="downloadVoucherDeliveryNote($event)"
+    />
+
+    <app-pdf-preview-modal
+      [previewUrl]="pdfPreviewUrl()"
+      [title]="pdfPreviewTitle()"
+      (closed)="closePdfPreview()"
+      (download)="downloadPdfPreview()"
+    />
+  </section>
+}

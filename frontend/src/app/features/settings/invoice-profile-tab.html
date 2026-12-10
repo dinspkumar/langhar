@@ -1,0 +1,288 @@
+@if (loadPhase() === 'loading') {
+  <app-page-gate
+    mode="loading"
+    kicker="Invoice profile"
+    title="Loading your invoice details"
+    message="Reading the billing profile saved for your company."
+    icon="description"
+  />
+} @else if (loadPhase() === 'failed') {
+  <app-page-gate
+    mode="error"
+    kicker="Invoice profile"
+    title="Couldn't load your invoice details"
+    [message]="loadError() || 'Backend unreachable.'"
+  >
+    <button type="button" (click)="retryLoad()">
+      <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+      Try again
+    </button>
+  </app-page-gate>
+} @else {
+  <div class="settings-stack">
+    <section class="panel settings-panel" aria-labelledby="billing-profile-title">
+      <header class="panel-header settings-panel-header">
+        <span class="settings-section-icon">
+          <span class="material-symbols-outlined" aria-hidden="true">description</span>
+        </span>
+        <div class="settings-panel-heading">
+          <p class="settings-section-kicker">PDF documents</p>
+          <h2 class="panel-title" id="billing-profile-title">Business billing details</h2>
+          <p class="panel-subtitle">
+            @if (company_name(); as name) {
+              Printed on every invoice and delivery note for <strong>{{ name }}</strong>.
+            } @else {
+              Printed on every invoice and delivery note Langhar generates.
+            }
+          </p>
+        </div>
+        @if (isDirty()) {
+          <span class="unsaved-pill" role="status">
+            <span class="unsaved-dot" aria-hidden="true"></span>Unsaved changes
+          </span>
+        } @else {
+          <span class="saved-pill" role="status">
+            <span class="material-symbols-outlined" aria-hidden="true">check_circle</span>Up to date
+          </span>
+        }
+      </header>
+
+      <div class="panel-content settings-panel-body">
+        <div class="settings-groups">
+          <section class="settings-group" aria-labelledby="group-identity-title">
+            <h3 class="settings-group-title" id="group-identity-title">
+              <span class="material-symbols-outlined" aria-hidden="true">apartment</span>Company
+              identity
+            </h3>
+            <div class="settings-fields">
+              <div
+                class="settings-field field-wide"
+                [class.is-invalid]="!!visibleErrors().company_name"
+              >
+                <label class="field-label" for="settings-company_name">
+                  Company name <span class="field-required">required</span>
+                </label>
+                <input
+                  id="settings-company_name"
+                  type="text"
+                  maxlength="200"
+                  required
+                  aria-required="true"
+                  autocomplete="organization"
+                  spellcheck="false"
+                  placeholder="e.g. Sri Lakshmi Modern Rice Mill"
+                  [ngModel]="company_name()"
+                  (ngModelChange)="setField('company_name', $event)"
+                  (blur)="markTouched('company_name')"
+                />
+                @if (visibleErrors().company_name; as error) {
+                  <p class="field-error" role="alert">{{ error }}</p>
+                }
+              </div>
+              <div class="settings-field field-wide" [class.is-invalid]="!!visibleErrors().tagline">
+                <label class="field-label" for="settings-tagline">
+                  Tagline <span class="field-optional">optional</span>
+                </label>
+                <input
+                  id="settings-tagline"
+                  type="text"
+                  maxlength="140"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="e.g. Farm-fresh produce, delivered every morning"
+                  [ngModel]="tagline()"
+                  (ngModelChange)="setField('tagline', $event)"
+                  (blur)="markTouched('tagline')"
+                />
+                @if (visibleErrors().tagline; as error) {
+                  <p class="field-error" role="alert">{{ error }}</p>
+                }
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-group" aria-labelledby="group-address-title">
+            <h3 class="settings-group-title" id="group-address-title">
+              <span class="material-symbols-outlined" aria-hidden="true">location_on</span>Invoice
+              address
+            </h3>
+            <div class="settings-fields">
+              <div class="settings-field field-wide" [class.is-invalid]="!!visibleErrors().address">
+                <label class="field-label" for="settings-address">
+                  Address <span class="field-required">required</span>
+                </label>
+                <textarea
+                  id="settings-address"
+                  rows="3"
+                  required
+                  aria-required="true"
+                  autocomplete="off"
+                  placeholder="Door number, street, area&#10;City — PIN code"
+                  [ngModel]="address()"
+                  (ngModelChange)="setField('address', $event)"
+                  (blur)="markTouched('address')"
+                ></textarea>
+                @if (visibleErrors().address; as error) {
+                  <p class="field-error" role="alert">{{ error }}</p>
+                }
+              </div>
+              <div class="settings-field" [class.is-invalid]="!!visibleErrors().state">
+                <label class="field-label" for="settings-state">
+                  State <span class="field-optional">optional</span>
+                </label>
+                <input
+                  id="settings-state"
+                  type="text"
+                  maxlength="60"
+                  autocomplete="off"
+                  placeholder="e.g. Tamil Nadu (33)"
+                  [ngModel]="state()"
+                  (ngModelChange)="setField('state', $event)"
+                  (blur)="markTouched('state')"
+                />
+                @if (visibleErrors().state; as error) {
+                  <p class="field-error" role="alert">{{ error }}</p>
+                }
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-group" aria-labelledby="group-tax-title">
+            <h3 class="settings-group-title" id="group-tax-title">
+              <span class="material-symbols-outlined" aria-hidden="true">percent</span>Tax
+              registration
+            </h3>
+            <div class="settings-fields">
+              <div class="settings-field" [class.is-invalid]="!!visibleErrors().gstin">
+                <label class="field-label" for="settings-gstin">
+                  GSTIN <span class="field-optional">optional</span>
+                </label>
+                <input
+                  id="settings-gstin"
+                  class="code-input"
+                  type="text"
+                  maxlength="15"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="33ABCDE1234F1Z5"
+                  [ngModel]="gstin()"
+                  (ngModelChange)="setField('gstin', $event)"
+                  (blur)="markTouched('gstin')"
+                />
+                <p class="field-note">
+                  15 characters; spaces removed and letters capitalised automatically.
+                </p>
+                @if (visibleErrors().gstin; as error) {
+                  <p class="field-error" role="alert">{{ error }}</p>
+                }
+              </div>
+              <div class="settings-field" [class.is-invalid]="!!visibleErrors().pan">
+                <label class="field-label" for="settings-pan">
+                  PAN <span class="field-optional">optional</span>
+                </label>
+                <input
+                  id="settings-pan"
+                  class="code-input"
+                  type="text"
+                  maxlength="10"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="ABCDE1234F"
+                  [ngModel]="pan()"
+                  (ngModelChange)="setField('pan', $event)"
+                  (blur)="markTouched('pan')"
+                />
+                <p class="field-note">10 characters, e.g. ABCDE1234F.</p>
+                @if (visibleErrors().pan; as error) {
+                  <p class="field-error" role="alert">{{ error }}</p>
+                }
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-group" aria-labelledby="group-contact-title">
+            <h3 class="settings-group-title" id="group-contact-title">
+              <span class="material-symbols-outlined" aria-hidden="true">call</span>Contact details
+            </h3>
+            <div class="settings-fields">
+              <div class="settings-field" [class.is-invalid]="!!visibleErrors().phone">
+                <label class="field-label" for="settings-phone">
+                  Phone <span class="field-optional">optional</span>
+                </label>
+                <input
+                  id="settings-phone"
+                  type="tel"
+                  autocomplete="off"
+                  placeholder="e.g. 98765 43210"
+                  [ngModel]="phone()"
+                  (ngModelChange)="setField('phone', $event)"
+                  (blur)="markTouched('phone')"
+                />
+                @if (visibleErrors().phone; as error) {
+                  <p class="field-error" role="alert">{{ error }}</p>
+                }
+              </div>
+              <div class="settings-field" [class.is-invalid]="!!visibleErrors().email">
+                <label class="field-label" for="settings-email">
+                  Email <span class="field-optional">optional</span>
+                </label>
+                <input
+                  id="settings-email"
+                  type="email"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="e.g. billing@company.com"
+                  [ngModel]="email()"
+                  (ngModelChange)="setField('email', $event)"
+                  (blur)="markTouched('email')"
+                />
+                @if (visibleErrors().email; as error) {
+                  <p class="field-error" role="alert">{{ error }}</p>
+                }
+              </div>
+            </div>
+          </section>
+        </div>
+
+        @if (saveError(); as error) {
+          <div class="alert-banner alert-error settings-save-error" role="alert">
+            <span class="material-symbols-outlined" aria-hidden="true">error</span>
+            <div class="alert-content">{{ error }}</div>
+          </div>
+        }
+
+        <div class="settings-actions">
+          <div class="save-status" aria-live="polite">
+            @if (saveSuccessVisible()) {
+              <span class="save-success">
+                <span class="material-symbols-outlined" aria-hidden="true">check_circle</span>Invoice
+                details saved
+              </span>
+            }
+          </div>
+          <div class="settings-buttons">
+            @if (isDirty() && !isSaving()) {
+              <button class="button button-quiet" type="button" (click)="revertChanges()">
+                <span class="material-symbols-outlined" aria-hidden="true">restart_alt</span>Discard
+                changes
+              </button>
+            }
+            <button
+              class="save-button"
+              type="button"
+              (click)="saveProfile()"
+              [disabled]="isSaving()"
+              [class.is-saving]="isSaving()"
+              [attr.aria-busy]="isSaving()"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">{{
+                isSaving() ? 'progress_activity' : 'save'
+              }}</span>
+              {{ isSaving() ? 'Saving…' : 'Save invoice details' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+}

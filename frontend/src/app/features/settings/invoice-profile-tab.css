@@ -1,0 +1,124 @@
+.settings-field textarea {
+  width: 100%;
+  min-height: 92px;
+  border-radius: 8px;
+  font-size: 0.79rem;
+  resize: vertical;
+  line-height: 1.55;
+}
+
+.settings-field.is-invalid input,
+.settings-field.is-invalid textarea {
+  border-color: #ddb5b0;
+  background: #fffdfd;
+}
+
+.settings-field.is-invalid input:focus,
+.settings-field.is-invalid textarea:focus {
+  border-color: var(--red);
+  box-shadow: 0 0 0 3px rgba(185, 64, 64, 0.12);
+}
+
+.code-input {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.settings-save-error {
+  margin-top: 4px;
+}
+
+.settings-save-error .material-symbols-outlined {
+  color: var(--red-text);
+  font-size: 1.15rem;
+}
+
+.settings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 8px -22px -20px;
+  border-top: 1px solid var(--line);
+  padding: 15px 22px;
+  background: var(--surface-subtle);
+}
+
+.save-status {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.save-status:empty {
+  min-height: 0;
+}
+
+.save-success {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: #2f7d4f;
+  font-size: 0.73rem;
+  font-weight: 650;
+}
+
+.save-success .material-symbols-outlined {
+  color: var(--green);
+  font-size: 1.15rem;
+}
+
+.settings-buttons {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.save-button {
+  min-height: 42px;
+  border-radius: 8px;
+  padding-inline: 1rem;
+  font-size: 0.75rem;
+  box-shadow: 0 2px 5px rgba(115, 85, 0, 0.12);
+}
+
+.save-button.is-saving .material-symbols-outlined {
+  animation: settings-spin 0.8s linear infinite;
+}
+
+.save-button:disabled.is-saving {
+  opacity: 1;
+  cursor: wait;
+}
+
+@keyframes settings-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 680px) {
+  .settings-actions {
+    align-items: stretch;
+    flex-direction: column;
+    margin: 8px -16px -16px;
+    padding: 14px 16px;
+  }
+
+  .save-status {
+    justify-content: center;
+    min-height: 0;
+  }
+
+  .settings-buttons {
+    width: 100%;
+  }
+
+  .settings-buttons > button {
+    flex: 1;
+    min-width: 0;
+  }
+}

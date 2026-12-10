@@ -1,0 +1,400 @@
+@if (loadPhase() === 'loading') {
+  <app-page-gate
+    mode="loading"
+    kicker="Connections"
+    title="Checking saved connections"
+    message="Inspecting Tally Prime and Cloud Firestore status."
+    icon="cable"
+  />
+} @else if (loadPhase() === 'failed') {
+  <app-page-gate
+    mode="error"
+    kicker="Connections"
+    title="Couldn't load connection settings"
+    [message]="loadError() || 'Backend unreachable.'"
+  >
+    <button type="button" (click)="retryLoad()">
+      <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+      Try again
+    </button>
+  </app-page-gate>
+} @else {
+  <div class="settings-stack">
+    <!-- Tally Prime Connection -->
+    <section class="panel settings-panel" aria-labelledby="tally-connection-title">
+      <header class="panel-header settings-panel-header">
+        <span class="settings-section-icon">
+          <span class="material-symbols-outlined" aria-hidden="true">cable</span>
+        </span>
+        <div class="settings-panel-heading">
+          <p class="settings-section-kicker">Source · Tally Prime</p>
+          <h2 class="panel-title" id="tally-connection-title">Tally HTTP XML server</h2>
+          <p class="panel-subtitle">
+            Enable Server mode in Tally first (F1: Help → Settings → Connectivity → Client/Server
+            configuration → Both/Server, port 9000).
+          </p>
+        </div>
+        @if (isTallyConfigured() && !isTallyDirty()) {
+          <span class="saved-pill" role="status">
+            <span class="material-symbols-outlined" aria-hidden="true">check_circle</span>Connected
+          </span>
+        } @else if (isTallyDirty()) {
+          <span class="unsaved-pill" role="status">
+            <span class="unsaved-dot" aria-hidden="true"></span>Unsaved changes
+          </span>
+        } @else {
+          <span class="saved-pill saved-pill-neutral" role="status">Not saved yet</span>
+        }
+      </header>
+
+      <div class="panel-content settings-panel-body">
+        @if (tallyError(); as error) {
+          <div class="alert-banner alert-error db-alert" role="alert">
+            <div class="alert-content">{{ error }}</div>
+            <button
+              class="alert-close"
+              type="button"
+              (click)="dismissTallyNotices()"
+              aria-label="Dismiss"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">close</span>
+            </button>
+          </div>
+        }
+        @if (tallyTestResult(); as result) {
+          @if (result.ok) {
+            <div class="alert-banner alert-info db-alert" role="status">
+              <span class="material-symbols-outlined" aria-hidden="true">check_circle</span>
+              <div class="alert-content">
+                {{ result.message }}
+                @if (result.latency_ms !== null) {
+                  Connected in {{ result.latency_ms }} ms.
+                }
+                @if (result.companies.length > 0) {
+                  Loaded companies: {{ result.companies.join(', ') }}.
+                }
+              </div>
+              <button
+                class="alert-close"
+                type="button"
+                (click)="dismissTallyNotices()"
+                aria-label="Dismiss"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">close</span>
+              </button>
+            </div>
+          } @else {
+            <div class="alert-banner alert-error db-alert" role="alert">
+              <div class="alert-content">
+                {{ result.message }}
+                @if (result.companies.length > 0) {
+                  Loaded companies: {{ result.companies.join(', ') }}.
+                }
+              </div>
+              <button
+                class="alert-close"
+                type="button"
+                (click)="dismissTallyNotices()"
+                aria-label="Dismiss"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">close</span>
+              </button>
+            </div>
+          }
+        }
+        @if (tallySuccess(); as message) {
+          <div class="alert-banner alert-success db-alert" role="status">
+            <span class="material-symbols-outlined" aria-hidden="true">check_circle</span>
+            <div class="alert-content">{{ message }}</div>
+            <button
+              class="alert-close"
+              type="button"
+              (click)="dismissTallyNotices()"
+              aria-label="Dismiss"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">close</span>
+            </button>
+          </div>
+        }
+
+        <div class="settings-fields">
+          <div class="settings-field">
+            <label class="field-label" for="tally-host">
+              Host <span class="field-required">Required</span>
+            </label>
+            <input
+              id="tally-host"
+              type="text"
+              autocomplete="off"
+              placeholder="localhost or 192.168.1.10"
+              [ngModel]="host()"
+              (ngModelChange)="host.set($event)"
+              (blur)="touch('host')"
+            />
+            @if (fieldErrors().host; as error) {
+              <p class="field-error">
+                <span class="material-symbols-outlined" aria-hidden="true">error</span>{{ error }}
+              </p>
+            }
+          </div>
+
+          <div class="settings-field">
+            <label class="field-label" for="tally-port">
+              Port <span class="field-required">Required</span>
+            </label>
+            <input
+              id="tally-port"
+              type="number"
+              min="1"
+              max="65535"
+              step="1"
+              [ngModel]="port()"
+              (ngModelChange)="port.set($event)"
+              (blur)="touch('port')"
+            />
+            @if (fieldErrors().port; as error) {
+              <p class="field-error">
+                <span class="material-symbols-outlined" aria-hidden="true">error</span>{{ error }}
+              </p>
+            }
+          </div>
+
+          <div class="settings-field">
+            <label class="field-label" for="tally-company">
+              Expected company <span class="field-optional">Optional</span>
+            </label>
+            <input
+              id="tally-company"
+              type="text"
+              autocomplete="off"
+              placeholder="Leave blank to use single loaded company"
+              [ngModel]="company()"
+              (ngModelChange)="company.set($event)"
+              (blur)="touch('company')"
+            />
+            <p class="field-note">
+              <span class="material-symbols-outlined" aria-hidden="true">info</span>
+              Required when multiple companies are open simultaneously in Tally.
+            </p>
+          </div>
+
+          <div class="settings-field">
+            <label class="field-label" for="tally-timeout">Request timeout (seconds)</label>
+            <input
+              id="tally-timeout"
+              type="number"
+              min="1"
+              max="300"
+              step="1"
+              [ngModel]="timeoutSeconds()"
+              (ngModelChange)="timeoutSeconds.set($event)"
+              (blur)="touch('timeout_seconds')"
+            />
+            @if (fieldErrors().timeout_seconds; as error) {
+              <p class="field-error">
+                <span class="material-symbols-outlined" aria-hidden="true">error</span>{{ error }}
+              </p>
+            }
+          </div>
+        </div>
+
+        <div class="db-actions">
+          <button
+            class="button-quiet"
+            type="button"
+            [disabled]="isTestingTally() || isSavingTally()"
+            (click)="testTally()"
+          >
+            @if (isTestingTally()) {
+              <span class="spinner" aria-hidden="true"></span> Testing…
+            } @else {
+              <span class="material-symbols-outlined" aria-hidden="true">cable</span> Test
+              connection
+            }
+          </button>
+          <button type="button" [disabled]="isTestingTally() || isSavingTally()" (click)="saveTally()">
+            @if (isSavingTally()) {
+              <span class="spinner spinner-light" aria-hidden="true"></span> Saving…
+            } @else {
+              <span class="material-symbols-outlined" aria-hidden="true">save</span> Save connection
+            }
+          </button>
+          @if (isTallyConfigured()) {
+            <span class="db-actions-spacer"></span>
+            @if (confirmRemove()) {
+              <span class="db-remove-confirm" role="alert">
+                Remove the saved Tally connection?
+                <button
+                  class="button-quiet button-small"
+                  type="button"
+                  [disabled]="isRemovingTally()"
+                  (click)="removeTally()"
+                >
+                  @if (isRemovingTally()) {
+                    <span class="spinner" aria-hidden="true"></span> Removing…
+                  } @else {
+                    Remove permanently
+                  }
+                </button>
+                <button
+                  class="button-quiet button-small"
+                  type="button"
+                  [disabled]="isRemovingTally()"
+                  (click)="cancelRemove()"
+                >
+                  Cancel
+                </button>
+              </span>
+            } @else {
+              <button
+                class="button-quiet"
+                type="button"
+                [disabled]="isTestingTally() || isSavingTally()"
+                (click)="removeTally()"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">delete</span> Remove
+              </button>
+            }
+          }
+        </div>
+      </div>
+    </section>
+
+    <!-- Cloud Firestore Target -->
+    <section class="panel settings-panel" aria-labelledby="db-connection-title">
+      <header class="panel-header settings-panel-header">
+        <span class="settings-section-icon">
+          <span class="material-symbols-outlined" aria-hidden="true">database</span>
+        </span>
+        <div class="settings-panel-heading">
+          <p class="settings-section-kicker">Target · Cloud Firestore</p>
+          <h2 class="panel-title" id="db-connection-title">Firestore environment</h2>
+          <p class="panel-subtitle">
+            Configured via backend environment variables and Google Application Default Credentials.
+          </p>
+        </div>
+        @if (isDbConfigured()) {
+          <span class="saved-pill" role="status">
+            <span class="material-symbols-outlined" aria-hidden="true">check_circle</span>{{
+              dbModeLabel()
+            }}
+          </span>
+        } @else {
+          <span class="saved-pill saved-pill-neutral" role="status">Not configured</span>
+        }
+      </header>
+
+      <div class="panel-content settings-panel-body">
+        @if (dbError(); as error) {
+          <div class="alert-banner alert-error db-alert" role="alert">
+            <div class="alert-content">{{ error }}</div>
+            <button
+              class="alert-close"
+              type="button"
+              (click)="dismissDbNotices()"
+              aria-label="Dismiss"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">close</span>
+            </button>
+          </div>
+        }
+        @if (dbTestResult(); as result) {
+          @if (result.ok) {
+            <div class="alert-banner alert-info db-alert" role="status">
+              <span class="material-symbols-outlined" aria-hidden="true">check_circle</span>
+              <div class="alert-content">
+                {{ result.message }}
+                @if (result.latency_ms !== null) {
+                  Connected in {{ result.latency_ms }} ms.
+                }
+              </div>
+              <button
+                class="alert-close"
+                type="button"
+                (click)="dismissDbNotices()"
+                aria-label="Dismiss"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">close</span>
+              </button>
+            </div>
+          } @else {
+            <div class="alert-banner alert-error db-alert" role="alert">
+              <div class="alert-content">{{ result.message }}</div>
+              <button
+                class="alert-close"
+                type="button"
+                (click)="dismissDbNotices()"
+                aria-label="Dismiss"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">close</span>
+              </button>
+            </div>
+          }
+        }
+
+        @if (dbConfig(); as cfg) {
+          <div class="settings-fields">
+            <div class="settings-field">
+              <span class="field-label">Mode</span>
+              <input type="text" readonly [value]="dbModeLabel()" />
+            </div>
+            <div class="settings-field">
+              <span class="field-label">Project ID</span>
+              <input type="text" readonly [value]="cfg.project_id || '—'" />
+            </div>
+            <div class="settings-field">
+              <span class="field-label">Database ID</span>
+              <input type="text" readonly [value]="cfg.database_id || '(default)'" />
+            </div>
+            <div class="settings-field">
+              <span class="field-label">Credentials</span>
+              <input type="text" readonly [value]="dbCredentialsLabel()" />
+            </div>
+            @if (cfg.emulator_host) {
+              <div class="settings-field field-wide">
+                <span class="field-label">Emulator host</span>
+                <input type="text" readonly [value]="cfg.emulator_host" />
+              </div>
+            }
+          </div>
+
+          <p class="field-note">
+            <span class="material-symbols-outlined" aria-hidden="true">info</span>
+            <span>
+              <strong>Local dev:</strong> <code>./start.sh</code> runs the Firestore emulator on
+              <code>127.0.0.1:8080</code> with persistence in
+              <code>backend/data/firestore-emulator/</code>.<br />
+              <strong>Cloud Firestore:</strong> unset <code>FIRESTORE_EMULATOR_HOST</code>, set
+              <code>FIREBASE_PROJECT_ID</code> (and <code>GOOGLE_APPLICATION_CREDENTIALS</code> or
+              ADC), and restart the backend.
+            </span>
+          </p>
+        }
+
+        <div class="db-actions">
+          <button type="button" [disabled]="isTestingDb() || isRefreshingDb()" (click)="testDb()">
+            @if (isTestingDb()) {
+              <span class="spinner spinner-light" aria-hidden="true"></span> Testing…
+            } @else {
+              <span class="material-symbols-outlined" aria-hidden="true">cable</span> Test
+              connection
+            }
+          </button>
+          <button
+            class="button-quiet"
+            type="button"
+            [disabled]="isTestingDb() || isRefreshingDb()"
+            (click)="refreshDb()"
+          >
+            @if (isRefreshingDb()) {
+              <span class="spinner" aria-hidden="true"></span> Refreshing…
+            } @else {
+              <span class="material-symbols-outlined" aria-hidden="true">refresh</span> Refresh
+              status
+            }
+          </button>
+        </div>
+      </div>
+    </section>
+  </div>
+}

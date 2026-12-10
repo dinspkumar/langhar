@@ -1,0 +1,191 @@
+@if (loading()) {
+  <app-page-gate
+    mode="loading"
+    kicker="Accounting & masters"
+    title="Loading synced Tally data"
+    message="Reading trial balance, ledgers, stock items, and masters from Firestore."
+    icon="analytics"
+    hint="This usually takes a moment."
+  />
+} @else if (loadError(); as error) {
+  <app-page-gate
+    mode="error"
+    kicker="Accounting & masters"
+    title="Could not load Tally data"
+    [message]="error"
+  >
+    @if (!dbConfigService.isConfigured()) {
+      <a class="button" routerLink="/settings" [queryParams]="{ tab: 'connections' }">
+        <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+        Check connections
+      </a>
+    } @else {
+      <button type="button" (click)="loadAll()">
+        <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+        Try again
+      </button>
+    }
+  </app-page-gate>
+} @else if (!hasAnyData()) {
+  <app-page-gate
+    mode="empty"
+    kicker="Accounting & masters"
+    title="No synced Tally data yet"
+    message="Run a sync from Tally Prime to populate ledgers, stock items, vouchers, and the trial balance in Firestore."
+    icon="analytics"
+  >
+    <a class="button" routerLink="/sync">
+      <span class="material-symbols-outlined" aria-hidden="true">sync</span>
+      Start a sync
+    </a>
+    <button class="button-quiet" type="button" (click)="loadAll()">
+      <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+      Refresh
+    </button>
+  </app-page-gate>
+} @else {
+  <section class="data-page" aria-labelledby="data-page-title">
+    <header class="page-heading">
+      <div>
+        <p class="page-kicker">Workspace</p>
+        <h1 id="data-page-title">Accounting &amp; masters</h1>
+        <p>
+          @if (companies()[0]; as company) {
+            {{ company.name }}
+            @if (company.gstin) { · GSTIN {{ company.gstin }} }
+          } @else {
+            Browse trial balance, ledgers, stock items, and masters stored in Firestore.
+          }
+          @if (overview()?.last_run; as run) {
+            · Last sync {{ formatDateTime(run.finished_at || run.started_at) }}
+          }
+        </p>
+      </div>
+      <div class="page-heading-actions">
+        <a class="button button-quiet" routerLink="/vouchers">
+          <span class="material-symbols-outlined" aria-hidden="true">receipt_long</span>
+          Vouchers
+        </a>
+        <button type="button" (click)="loadAll()">
+          <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+          Refresh
+        </button>
+      </div>
+    </header>
+
+    <section class="data-counts-grid" aria-label="Synced record counts">
+      <article class="panel data-count-card">
+        <span class="data-count-label">Vouchers</span>
+        <strong class="data-count-value">{{ count('vouchers') }}</strong>
+      </article>
+      <article class="panel data-count-card">
+        <span class="data-count-label">Ledgers</span>
+        <strong class="data-count-value">{{ count('ledgers') }}</strong>
+      </article>
+      <article class="panel data-count-card">
+        <span class="data-count-label">Stock items</span>
+        <strong class="data-count-value">{{ count('stock_items') }}</strong>
+      </article>
+      <article class="panel data-count-card">
+        <span class="data-count-label">Trial balance</span>
+        <strong class="data-count-value">{{ count('trial_balance_lines') }}</strong>
+      </article>
+      <article class="panel data-count-card">
+        <span class="data-count-label">Groups</span>
+        <strong class="data-count-value">{{ count('ledger_groups') + count('stock_groups') }}</strong>
+      </article>
+      <article class="panel data-count-card">
+        <span class="data-count-label">Units &amp; godowns</span>
+        <strong class="data-count-value">{{ count('units') + count('godowns') }}</strong>
+      </article>
+    </section>
+
+    <div
+      class="workspace-tablist"
+      role="tablist"
+      aria-label="Accounting & masters sections"
+      (keydown)="onTablistKeydown($event)"
+    >
+      <button
+        id="tab-trial-balance"
+        type="button"
+        role="tab"
+        class="workspace-tab"
+        [attr.aria-selected]="activeTab() === 'trial-balance'"
+        [tabindex]="activeTab() === 'trial-balance' ? 0 : -1"
+        (click)="setTab('trial-balance')"
+      >
+        <span class="material-symbols-outlined" aria-hidden="true">balance</span>
+        <span>Trial balance</span>
+        <span class="tab-count-badge">{{ tbLines().length }}</span>
+      </button>
+      <button
+        id="tab-ledgers"
+        type="button"
+        role="tab"
+        class="workspace-tab"
+        [attr.aria-selected]="activeTab() === 'ledgers'"
+        [tabindex]="activeTab() === 'ledgers' ? 0 : -1"
+        (click)="setTab('ledgers')"
+      >
+        <span class="material-symbols-outlined" aria-hidden="true">account_balance_wallet</span>
+        <span>Ledgers</span>
+        <span class="tab-count-badge">{{ ledgers().length }}</span>
+      </button>
+      <button
+        id="tab-stock-items"
+        type="button"
+        role="tab"
+        class="workspace-tab"
+        [attr.aria-selected]="activeTab() === 'stock-items'"
+        [tabindex]="activeTab() === 'stock-items' ? 0 : -1"
+        (click)="setTab('stock-items')"
+      >
+        <span class="material-symbols-outlined" aria-hidden="true">inventory_2</span>
+        <span>Stock items</span>
+        <span class="tab-count-badge">{{ stockItems().length }}</span>
+      </button>
+      <button
+        id="tab-masters"
+        type="button"
+        role="tab"
+        class="workspace-tab"
+        [attr.aria-selected]="activeTab() === 'masters'"
+        [tabindex]="activeTab() === 'masters' ? 0 : -1"
+        (click)="setTab('masters')"
+      >
+        <span class="material-symbols-outlined" aria-hidden="true">apartment</span>
+        <span>Masters</span>
+      </button>
+    </div>
+
+    <div role="tabpanel" [attr.aria-labelledby]="'tab-' + activeTab()">
+      @switch (activeTab()) {
+        @case ('trial-balance') {
+          <app-trial-balance-tab
+            [lines]="tbLines()"
+            [periods]="tbPeriods()"
+            [periodKey]="tbPeriodKey()"
+            [totals]="tbTotals()"
+            (periodChanged)="onPeriodChange($event)"
+          />
+        }
+        @case ('ledgers') {
+          <app-ledgers-tab [ledgers]="ledgers()" [groups]="ledgerGroups()" />
+        }
+        @case ('stock-items') {
+          <app-stock-items-tab [stockItems]="stockItems()" [groups]="stockGroups()" />
+        }
+        @case ('masters') {
+          <app-masters-tab
+            [companies]="companies()"
+            [units]="units()"
+            [godowns]="godowns()"
+            [ledgerGroups]="masterLedgerGroups()"
+            [stockGroups]="masterStockGroups()"
+          />
+        }
+      }
+    </div>
+  </section>
+}

@@ -1,0 +1,13 @@
+firebase-debug.log
+firestore-debug.log
+firebase-export-*/
+.firebase/
+backend/data/
+backend/.venv/
+backend/**/__pycache__/
+backend/.pytest_cache/
+frontend/node_modules/
+frontend/dist/
+frontend/.angular/
+*.pyc
+.DS_Store
