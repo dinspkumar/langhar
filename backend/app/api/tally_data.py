@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import Any, Optional
 
 import threading
 import time
 
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import desc, func, select
+from sqlalchemy import asc, case, desc, func, or_, select
 
 from app.core.config import db_path
 from app.core.meta_db import session_scope
@@ -24,7 +25,8 @@ router = APIRouter(prefix="/api/tally", tags=["tally-data"])
 # other processes.
 
 _CACHE_TTL_SECONDS = 300
-_CACHE: dict[tuple, tuple[float, Any]] = {}
+_CACHE_MAX_ENTRIES = 32
+_CACHE: OrderedDict[tuple, tuple[float, Any]] = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 _CACHE_STATE = {"version": -1}
 
@@ -43,12 +45,18 @@ def _cached(name: str, params: tuple, build) -> Any:
             _CACHE.clear()
             _CACHE_STATE["version"] = version
         hit = _CACHE.get(key)
-        if hit is not None and now - hit[0] < _CACHE_TTL_SECONDS:
-            return hit[1]
+        if hit is not None:
+            if now - hit[0] < _CACHE_TTL_SECONDS:
+                _CACHE.move_to_end(key)
+                return hit[1]
+            del _CACHE[key]
     value = build()
     with _CACHE_LOCK:
         if _CACHE_STATE["version"] == version:
             _CACHE[key] = (now, value)
+            _CACHE.move_to_end(key)
+            while len(_CACHE) > _CACHE_MAX_ENTRIES:
+                _CACHE.popitem(last=False)
     return value
 
 
@@ -251,53 +259,198 @@ def _last_run() -> dict[str, Any] | None:
 def list_vouchers(
     from_date: Optional[str] = Query(default=None),
     to_date: Optional[str] = Query(default=None),
-    voucher_type: Optional[str] = Query(default=None),
+    voucher_type: list[str] = Query(default=[]),
+    q: Optional[str] = Query(default=None),
+    sort: str = Query(default="date"),
+    order: str = Query(default="desc"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=200),
 ) -> dict[str, Any]:
+    normalized_types = tuple(
+        sorted(
+            {
+                part.strip().casefold()
+                for raw in voucher_type
+                for part in raw.split(",")
+                if part.strip()
+            }
+        )
+    )
+    normalized_q = q.strip() if q and q.strip() else None
+    normalized_sort = sort if sort in ("date", "voucher_number", "party", "amount", "items") else "date"
+    normalized_order = "asc" if order == "asc" else "desc"
     return _cached(
         "vouchers",
-        (from_date, to_date, voucher_type),
-        lambda: _build_vouchers(from_date, to_date, voucher_type),
+        (from_date, to_date, normalized_types, normalized_q, normalized_sort, normalized_order, page, page_size),
+        lambda: _build_vouchers(
+            from_date=from_date,
+            to_date=to_date,
+            voucher_types_filter=normalized_types,
+            search_query=normalized_q,
+            sort_field=normalized_sort,
+            sort_order=normalized_order,
+            page=page,
+            page_size=page_size,
+        ),
     )
 
 
 def _build_vouchers(
+    *,
     from_date: Optional[str],
     to_date: Optional[str],
-    voucher_type: Optional[str],
+    voucher_types_filter: tuple[str, ...],
+    search_query: Optional[str],
+    sort_field: str,
+    sort_order: str,
+    page: int,
+    page_size: int,
 ) -> dict[str, Any]:
-    # Date window is pushed into SQLite via indexed voucher_date;
-    # ``voucher_types`` is derived from the date window, before the type filter.
-    filters: list[Any] = []
+    window_filters: list[Any] = [TallyDocRecord.collection == t.VOUCHERS]
     if from_date:
-        filters.append(TallyDocRecord.voucher_date >= from_date)
+        window_filters.append(TallyDocRecord.voucher_date >= from_date)
     if to_date:
-        filters.append(TallyDocRecord.voucher_date <= to_date)
+        window_filters.append(TallyDocRecord.voucher_date <= to_date)
+
+    filtered_filters = list(window_filters)
+    if voucher_types_filter:
+        filtered_filters.append(
+            func.lower(func.coalesce(TallyDocRecord.voucher_type, "")).in_(voucher_types_filter)
+        )
+    if search_query:
+        pattern = f"%{search_query}%"
+        filtered_filters.append(
+            or_(
+                TallyDocRecord.voucher_number.ilike(pattern),
+                TallyDocRecord.voucher_type.ilike(pattern),
+                TallyDocRecord.party_name.ilike(pattern),
+                TallyDocRecord.party_ledger_name.ilike(pattern),
+                TallyDocRecord.vehicle_number.ilike(pattern),
+                TallyDocRecord.external_id.ilike(pattern),
+            )
+        )
+
+    direction = asc if sort_order == "asc" else desc
+    vnum_expr = func.coalesce(TallyDocRecord.voucher_number, "")
+    if sort_field == "voucher_number":
+        order_clauses = [direction(func.length(vnum_expr)), direction(vnum_expr)]
+    elif sort_field == "party":
+        order_clauses = [direction(func.lower(func.coalesce(TallyDocRecord.party_name, "")))]
+    elif sort_field == "amount":
+        order_clauses = [direction(func.coalesce(TallyDocRecord.total_paise, 0))]
+    elif sort_field == "items":
+        order_clauses = [direction(func.coalesce(TallyDocRecord.item_count, 0))]
+    else:
+        order_clauses = [
+            direction(func.coalesce(TallyDocRecord.voucher_date, "")),
+            direction(func.length(vnum_expr)),
+            direction(vnum_expr),
+        ]
+
     with session_scope() as session:
-        raw_docs = _load_docs(session, t.VOUCHERS, filters=filters)
+        total_synced = int(
+            session.execute(
+                select(func.count()).where(TallyDocRecord.collection == t.VOUCHERS)
+            ).scalar_one()
+        )
+        raw_types = session.execute(
+            select(TallyDocRecord.voucher_type)
+            .where(*window_filters, TallyDocRecord.voucher_type.is_not(None))
+            .distinct()
+        ).scalars().all()
+        voucher_types = sorted({vt for vt in raw_types if vt}, key=str.casefold)
 
-    voucher_types: set[str] = set()
-    vouchers: list[dict[str, Any]] = []
-    type_filter = voucher_type.strip().casefold() if voucher_type else ""
+        agg_row = session.execute(
+            select(
+                func.count().label("total"),
+                func.coalesce(func.sum(TallyDocRecord.total_paise), 0).label("total_paise"),
+                func.count(
+                    func.distinct(func.lower(func.coalesce(TallyDocRecord.party_name, "")))
+                ).label("distinct_parties"),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                func.trim(func.coalesce(TallyDocRecord.vehicle_number, "")) != "",
+                                1,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ).label("vehicles_count"),
+            ).where(*filtered_filters)
+        ).one()
 
-    for doc_id, doc in raw_docs:
-        v_type = str(doc.get("voucher_type") or "")
-        if v_type:
-            voucher_types.add(v_type)
-        v_date = str(doc.get("voucher_date") or "")
-        if from_date and v_date and v_date < from_date:
-            continue
-        if to_date and v_date and v_date > to_date:
-            continue
-        if type_filter and v_type.casefold() != type_filter:
-            continue
-        vouchers.append(_voucher_out(doc_id, doc))
+        total = int(agg_row.total or 0)
+        total_paise = int(agg_row.total_paise or 0)
+        distinct_parties = int(agg_row.distinct_parties or 0) if total > 0 else 0
+        vehicles_count = int(agg_row.vehicles_count or 0)
 
-    vouchers.sort(key=lambda v: (v["date"], v["voucher_number"]), reverse=True)
+        rows = session.execute(
+            select(
+                TallyDocRecord.id,
+                TallyDocRecord.external_id,
+                TallyDocRecord.voucher_number,
+                TallyDocRecord.voucher_type,
+                TallyDocRecord.voucher_date,
+                TallyDocRecord.vehicle_number,
+                TallyDocRecord.party_name,
+                TallyDocRecord.party_ledger_name,
+                TallyDocRecord.total_paise,
+                TallyDocRecord.item_count,
+            )
+            .where(*filtered_filters)
+            .order_by(*order_clauses)
+            .limit(page_size)
+            .offset((page - 1) * page_size)
+        ).all()
+
+    vouchers = [
+        {
+            "doc_id": row.id,
+            "external_id": row.external_id,
+            "guid": row.external_id,
+            "voucher_number": row.voucher_number or "",
+            "voucher_type": row.voucher_type or "",
+            "date": row.voucher_date or "",
+            "vehicle_number": row.vehicle_number or "",
+            "party": {
+                "name": row.party_name or "",
+                "ledger_name": row.party_ledger_name or "",
+            },
+            "total_amount": round((row.total_paise or 0) / 100.0, 2),
+            "item_count": int(row.item_count or 0),
+        }
+        for row in rows
+    ]
     return {
-        "total": len(vouchers),
-        "voucher_types": sorted(voucher_types, key=str.casefold),
+        "total": total,
+        "total_synced": total_synced,
+        "page": page,
+        "page_size": page_size,
+        "voucher_types": voucher_types,
+        "summary": {
+            "total_amount": round(total_paise / 100.0, 2),
+            "distinct_parties": distinct_parties,
+            "vehicles_count": vehicles_count,
+        },
         "vouchers": vouchers,
     }
+
+
+@router.get("/vouchers/{doc_id}")
+def get_voucher_detail(doc_id: str) -> dict[str, Any]:
+    with session_scope() as session:
+        row = session.execute(
+            select(TallyDocRecord.id, TallyDocRecord.data).where(
+                TallyDocRecord.collection == t.VOUCHERS,
+                or_(TallyDocRecord.id == doc_id, TallyDocRecord.external_id == doc_id),
+            )
+        ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Voucher not found.")
+    return _voucher_out(row.id, row.data or {})
 
 
 @router.get("/ledgers")
@@ -398,20 +551,37 @@ def _build_trial_balance(
     period_from: Optional[str], period_to: Optional[str]
 ) -> dict[str, Any]:
     with session_scope() as session:
-        raw_docs = _load_docs(session, t.TRIAL_BALANCE_LINES)
+        distinct_periods = session.execute(
+            select(TallyDocRecord.period_from, TallyDocRecord.period_to)
+            .where(TallyDocRecord.collection == t.TRIAL_BALANCE_LINES)
+            .distinct()
+        ).all()
 
-    periods_set: set[tuple[str, str]] = set()
-    all_lines = []
-    for doc_id, doc in raw_docs:
-        p_from = str(doc.get("period_from") or "")
-        p_to = str(doc.get("period_to") or "")
-        if p_from or p_to:
-            periods_set.add((p_from, p_to))
-        all_lines.append((doc_id, p_from, p_to, doc))
+        periods = sorted(
+            {
+                (p_from or "", p_to or "")
+                for p_from, p_to in distinct_periods
+                if p_from or p_to
+            },
+            key=lambda p: (p[1], p[0]),
+            reverse=True,
+        )
+        active_from = period_from if period_from is not None else (periods[0][0] if periods else "")
+        active_to = period_to if period_to is not None else (periods[0][1] if periods else "")
 
-    periods = sorted(periods_set, key=lambda p: (p[1], p[0]), reverse=True)
-    active_from = period_from if period_from is not None else (periods[0][0] if periods else "")
-    active_to = period_to if period_to is not None else (periods[0][1] if periods else "")
+        filters: list[Any] = []
+        if active_from or active_to:
+            filters.append(
+                TallyDocRecord.period_from == active_from
+                if active_from
+                else TallyDocRecord.period_from.is_(None)
+            )
+            filters.append(
+                TallyDocRecord.period_to == active_to
+                if active_to
+                else TallyDocRecord.period_to.is_(None)
+            )
+        raw_docs = _load_docs(session, t.TRIAL_BALANCE_LINES, filters=filters)
 
     lines = []
     opening_paise = 0
@@ -419,9 +589,9 @@ def _build_trial_balance(
     credit_paise = 0
     closing_paise = 0
 
-    for doc_id, p_from, p_to, doc in all_lines:
-        if (active_from or active_to) and (p_from != active_from or p_to != active_to):
-            continue
+    for doc_id, doc in raw_docs:
+        p_from = str(doc.get("period_from") or "")
+        p_to = str(doc.get("period_to") or "")
         ob = _money_float(doc, "opening_balance")
         dr = _money_float(doc, "debit")
         cr = _money_float(doc, "credit")

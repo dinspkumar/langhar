@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import db_path
@@ -39,8 +39,61 @@ def get_engine() -> Engine:
     return engine
 
 
+_TALLY_DOC_EXTRA_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("voucher_number", "VARCHAR(120)"),
+    ("party_name", "VARCHAR(500)"),
+    ("party_ledger_name", "VARCHAR(500)"),
+    ("vehicle_number", "VARCHAR(64)"),
+    ("total_paise", "INTEGER"),
+    ("item_count", "INTEGER"),
+)
+
+_INDEX_STATEMENTS = (
+    "CREATE INDEX IF NOT EXISTS ix_sync_runs_status ON sync_runs (status)",
+    "CREATE INDEX IF NOT EXISTS ix_tally_docs_col_vtype_vdate ON tally_docs (collection, voucher_type, voucher_date)",
+    "CREATE INDEX IF NOT EXISTS ix_tally_docs_col_name ON tally_docs (collection, name)",
+)
+
+
 def init_meta_db() -> None:
-    Base.metadata.create_all(get_engine())
+    engine = get_engine()
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        existing_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(tally_docs)")).all()
+        }
+        added_cols = False
+        for col_name, col_type in _TALLY_DOC_EXTRA_COLUMNS:
+            if col_name not in existing_cols:
+                conn.execute(
+                    text(f"ALTER TABLE tally_docs ADD COLUMN {col_name} {col_type}")
+                )
+                added_cols = True
+        if added_cols:
+            conn.execute(
+                text(
+                    """
+                    UPDATE tally_docs
+                    SET
+                        voucher_number = NULLIF(json_extract(data, '$.voucher_number'), ''),
+                        party_name = NULLIF(
+                            COALESCE(
+                                NULLIF(json_extract(data, '$.party_name'), ''),
+                                json_extract(data, '$.party_ledger_name')
+                            ),
+                            ''
+                        ),
+                        party_ledger_name = NULLIF(json_extract(data, '$.party_ledger_name'), ''),
+                        vehicle_number = NULLIF(json_extract(data, '$.vehicle_number'), ''),
+                        total_paise = CAST(COALESCE(json_extract(data, '$.total_amount_paise'), 0) AS INTEGER),
+                        item_count = COALESCE(json_array_length(json_extract(data, '$.inventory_entries')), 0)
+                    WHERE collection = 'vouchers' AND total_paise IS NULL
+                    """
+                )
+            )
+        for ddl in _INDEX_STATEMENTS:
+            conn.execute(text(ddl))
 
 
 def get_sessionmaker() -> sessionmaker[Session]:

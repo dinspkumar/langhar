@@ -29,12 +29,26 @@ export class TallyDataService {
   getVouchers(filters?: {
     from_date?: string;
     to_date?: string;
-    voucher_type?: string;
+    voucher_types?: string[];
+    q?: string;
+    sort?: string;
+    order?: string;
+    page?: number;
+    page_size?: number;
   }): Observable<VouchersResponse> {
     let params = new HttpParams();
     if (filters?.from_date) params = params.set('from_date', filters.from_date);
     if (filters?.to_date) params = params.set('to_date', filters.to_date);
-    if (filters?.voucher_type) params = params.set('voucher_type', filters.voucher_type);
+    for (const vType of filters?.voucher_types || []) {
+      params = params.append('voucher_type', vType);
+    }
+    if (filters?.q) params = params.set('q', filters.q);
+    if (filters?.sort) params = params.set('sort', filters.sort);
+    if (filters?.order) params = params.set('order', filters.order);
+    if (filters?.page !== undefined) params = params.set('page', String(filters.page));
+    if (filters?.page_size !== undefined) {
+      params = params.set('page_size', String(filters.page_size));
+    }
 
     return this.http.get<VouchersResponse>('/api/tally/vouchers', { params }).pipe(
       tap((res) => {
@@ -42,6 +56,10 @@ export class TallyDataService {
         this.voucherTypes.set(res.voucher_types || []);
       }),
     );
+  }
+
+  getVoucherDetail(docId: string): Observable<VoucherItem> {
+    return this.http.get<VoucherItem>(`/api/tally/vouchers/${encodeURIComponent(docId)}`);
   }
 
   getLedgers(): Observable<LedgersResponse> {

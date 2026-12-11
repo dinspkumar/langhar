@@ -20,7 +20,7 @@
       Try again
     </button>
   </app-page-gate>
-} @else if (tallyDataService.vouchers().length === 0) {
+} @else if (totalSynced() === 0) {
   <app-page-gate
     mode="empty"
     kicker="Vouchers & invoices"
@@ -59,7 +59,7 @@
             class="voucher-refresh-button"
             type="button"
             (click)="loadVouchers()"
-            [disabled]="loading()"
+            [disabled]="loading() || refreshing()"
           >
             <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
             Refresh
@@ -94,8 +94,8 @@
     <section class="voucher-kpi-strip" aria-label="Voucher summary">
       <article class="panel kpi-card">
         <span class="kpi-label">Matching vouchers</span>
-        <strong class="kpi-value">{{ filteredVouchers().length }}</strong>
-        <span class="kpi-meta">of {{ tallyDataService.vouchers().length }} synced</span>
+        <strong class="kpi-value">{{ totalMatching() }}</strong>
+        <span class="kpi-meta">of {{ totalSynced() }} synced</span>
       </article>
       <article class="panel kpi-card kpi-card-highlight">
         <span class="kpi-label">Gross value</span>
@@ -275,7 +275,7 @@
       <header class="panel-header-split">
         <div>
           <h2 class="panel-title" id="voucher-records-title">Voucher records</h2>
-          <p class="panel-subtitle">{{ filteredVouchers().length }} matching voucher(s)</p>
+          <p class="panel-subtitle">{{ totalMatching() }} matching voucher(s)</p>
         </div>
       </header>
       <div class="table-scroll" tabindex="0" role="region" aria-labelledby="voucher-records-title">
@@ -389,10 +389,10 @@
           </thead>
           <tbody>
             @for (
-              voucher of paginatedVouchers();
-              track voucher.external_id || voucher.guid || voucher.voucher_number + $index
+              voucher of tallyDataService.vouchers();
+              track voucher.doc_id || voucher.external_id || voucher.guid || voucher.voucher_number + $index
             ) {
-              @let itemCount = getVoucherItems(voucher).length;
+              @let itemCount = voucher.item_count ?? getVoucherItems(voucher).length;
               <tr>
                 <td class="mono">{{ voucher.date || '—' }}</td>
                 <td>
@@ -480,7 +480,7 @@
         </table>
       </div>
       <app-table-pagination
-        [totalItems]="filteredVouchers().length"
+        [totalItems]="totalMatching()"
         [(page)]="currentPage"
         [(pageSize)]="pageSize"
         [pageSizeOptions]="[15, 25, 50, 100, 200]"

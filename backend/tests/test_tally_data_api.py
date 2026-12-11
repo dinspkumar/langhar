@@ -49,14 +49,25 @@ def test_tally_data_endpoints_serve_synced_collections(client):
     assert vouchers_resp.status_code == 200
     v_body = vouchers_resp.json()
     assert v_body["total"] == 2
+    assert v_body["total_synced"] == 2
     assert "Sales" in v_body["voucher_types"]
+    assert v_body["summary"]["distinct_parties"] >= 1
     first = v_body["vouchers"][0]
     assert first["party"]["name"] == "Acme Traders"
-    assert len(first["ledger_entries"]) >= 2
+    assert "ledger_entries" not in first
+    assert "inventory_entries" not in first
+
     jan_vouchers = [v for v in v_body["vouchers"] if v["date"] == "2024-01-15"]
     assert len(jan_vouchers) == 1
-    assert jan_vouchers[0]["taxes"]["cgst"] == 90.0
-    assert jan_vouchers[0]["taxes"]["sgst"] == 90.0
+    jan_detail_resp = client.get(f"/api/tally/vouchers/{jan_vouchers[0]['doc_id']}")
+    assert jan_detail_resp.status_code == 200
+    jan_detail = jan_detail_resp.json()
+    assert len(jan_detail["ledger_entries"]) >= 2
+    assert jan_detail["taxes"]["cgst"] == 90.0
+    assert jan_detail["taxes"]["sgst"] == 90.0
+
+    missing_detail = client.get("/api/tally/vouchers/does-not-exist")
+    assert missing_detail.status_code == 404
 
     filtered = client.get("/api/tally/vouchers", params={"from_date": "2024-02-01"})
     assert filtered.status_code == 200
@@ -145,4 +156,40 @@ def test_voucher_window_filter_and_projection(client):
         params={"from_date": "2024-01-01", "to_date": "2024-01-31"},
     ).json()
     assert body["total"] == 1
+    assert body["total_synced"] == 2
     assert body["vouchers"][0]["date"] == "2024-01-15"
+
+
+def test_voucher_pagination_search_and_sort(client):
+    _seed_synced_data()
+
+    page1 = client.get(
+        "/api/tally/vouchers",
+        params={"page": 1, "page_size": 1, "sort": "date", "order": "asc"},
+    ).json()
+    assert page1["total"] == 2
+    assert page1["page"] == 1
+    assert page1["page_size"] == 1
+    assert len(page1["vouchers"]) == 1
+    assert page1["vouchers"][0]["date"] == "2024-01-15"
+
+    page2 = client.get(
+        "/api/tally/vouchers",
+        params={"page": 2, "page_size": 1, "sort": "date", "order": "asc"},
+    ).json()
+    assert len(page2["vouchers"]) == 1
+    assert page2["vouchers"][0]["date"] == "2024-02-10"
+
+    searched = client.get(
+        "/api/tally/vouchers",
+        params={"q": "Acme", "voucher_type": ["Sales"]},
+    ).json()
+    assert searched["total"] == 2
+
+    empty_search = client.get(
+        "/api/tally/vouchers",
+        params={"q": "nonexistent-party-xyz"},
+    ).json()
+    assert empty_search["total"] == 0
+    assert empty_search["total_synced"] == 2
+    assert empty_search["summary"]["distinct_parties"] == 0

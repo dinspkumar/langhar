@@ -13,9 +13,9 @@ import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { RouterLink } from '@angular/router';
-import { debounceTime } from 'rxjs';
+import { Subject, debounceTime, firstValueFrom, switchMap } from 'rxjs';
 import type { SaleRecord } from '../../core/models/bill.model';
-import type { VoucherItem } from '../../core/models/tally-data.model';
+import type { VoucherItem, VoucherSummaryStats } from '../../core/models/tally-data.model';
 import { mapVoucherToSaleRecord, normalizeVehicleNumber } from '../../core/services/bill.mapper';
 import { BillService } from '../../core/services/bill.service';
 import { TallyDataService } from '../../core/services/tally-data.service';
@@ -25,7 +25,6 @@ import {
   computeDateRange,
   getPartyDisplayName as partyDisplayName,
   getVoucherTotal as voucherTotal,
-  normalizeVoucherDate,
 } from '../../core/utils/voucher-utils';
 import { PageGate } from '../../shared/components/page-gate/page-gate';
 import { TablePagination } from '../../shared/components/table-pagination/table-pagination';
@@ -41,22 +40,6 @@ type PdfAction =
   | 'view-delivery-note'
   | 'download-invoice'
   | 'download-delivery-note';
-
-interface IndexedVoucher {
-  voucher: VoucherItem;
-  haystack: string;
-  dateKey: string;
-  partyKey: string;
-  voucherTypeKey: string;
-  total: number;
-  itemCount: number;
-  voucherNumber: string;
-}
-
-const NUMERIC_LOCALE_COMPARE_OPTIONS: Intl.CollatorOptions = {
-  numeric: true,
-  sensitivity: 'base',
-};
 
 @Component({
   selector: 'app-vouchers-page',
@@ -82,9 +65,12 @@ export class VouchersPage implements OnDestroy {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly loading = signal(true);
+  readonly refreshing = signal(false);
   readonly loadError = signal<string | null>(null);
   readonly pdfError = signal<string | null>(null);
   readonly lastLoadedAt = signal<Date | null>(null);
+  private readonly detailCache = new Map<string, VoucherItem>();
+  private readonly reloadTrigger$ = new Subject<void>();
 
   readonly pdfPreviewUrl = signal<SafeResourceUrl | null>(null);
   readonly pdfPreviewTitle = signal('');
@@ -97,7 +83,9 @@ export class VouchersPage implements OnDestroy {
 
   readonly drawerPdfAction = computed<DrawerPdfAction | null>(() => {
     const current = this.generatingPdf();
-    if (!current || current.voucher !== this.selectedVoucher()) return null;
+    const selected = this.selectedVoucher();
+    if (!current || !selected) return null;
+    if (this.voucherKey(current.voucher) !== this.voucherKey(selected)) return null;
     if (
       current.action === 'download-invoice' ||
       current.action === 'download-delivery-note'
@@ -119,44 +107,22 @@ export class VouchersPage implements OnDestroy {
   readonly pageSize = signal(25);
   readonly currentPage = signal(1);
 
-  private readonly voucherIndex = computed<IndexedVoucher[]>(() => {
-    return this.tallyDataService.vouchers().map((v) => {
-      const partyName = this.getPartyDisplayName(v);
-      const items = this.getVoucherItems(v);
-      const haystack = [
-        v.voucher_number || '',
-        v.voucher_type || '',
-        partyName,
-        v.vehicle_number || '',
-        v.guid || '',
-        v.party?.state || '',
-        v.party?.gstin || '',
-        v.narration || '',
-        ...items.map((i) => i.item_name || ''),
-      ]
-        .join('\n')
-        .toLowerCase();
-      return {
-        voucher: v,
-        haystack,
-        dateKey: normalizeVoucherDate(v.date),
-        partyKey: partyName.toLowerCase(),
-        voucherTypeKey: (v.voucher_type || '').toLowerCase(),
-        total: this.getVoucherTotal(v),
-        itemCount: items.length,
-        voucherNumber: v.voucher_number || '',
-      };
-    });
+  readonly totalMatching = signal(0);
+  readonly totalSynced = signal(0);
+  readonly summaryStats = signal<VoucherSummaryStats>({
+    total_amount: 0,
+    distinct_parties: 0,
+    vehicles_count: 0,
   });
 
-  readonly distinctPartiesCount = computed(() => {
-    const set = new Set<string>();
-    this.voucherIndex().forEach((vm) => set.add(vm.partyKey));
-    return set.size;
-  });
+  readonly distinctPartiesCount = computed(() => this.summaryStats().distinct_parties);
+  readonly vehiclesCount = computed(() => this.summaryStats().vehicles_count);
+  readonly totalVouchersAmount = computed(() => this.summaryStats().total_amount);
 
-  readonly vehiclesCount = computed(() => {
-    return this.tallyDataService.vouchers().filter((v) => this.hasVehicleNumber(v)).length;
+  readonly averageVoucherAmount = computed(() => {
+    const count = this.totalMatching();
+    if (count === 0) return 0;
+    return this.totalVouchersAmount() / count;
   });
 
   readonly activeFilterCount = computed(() => {
@@ -167,117 +133,95 @@ export class VouchersPage implements OnDestroy {
     return count;
   });
 
-  private readonly filteredIndexedVouchers = computed<IndexedVoucher[]>(() => {
-    let list = this.voucherIndex();
-
-    const selectedTypes = this.filterVoucherTypes();
-    if (selectedTypes.length > 0) {
-      const allowed = new Set(selectedTypes);
-      list = list.filter((vm) => allowed.has(vm.voucherTypeKey));
-    }
-
-    const query = this.searchQuery().toLowerCase().trim();
-    if (query) {
-      list = list.filter((vm) => vm.haystack.includes(query));
-    }
-
-    const preset = this.filterDatePreset();
-    if (preset !== 'all') {
-      const from = this.filterFromDate();
-      const to = this.filterToDate();
-      list = list.filter((vm) => {
-        const vDate = vm.dateKey;
-        if (!vDate) return true;
-        if (from && vDate < from) return false;
-        if (to && vDate > to) return false;
-        return true;
-      });
-    }
-
-    const field = this.sortField();
-    const order = this.sortOrder();
-
-    return [...list].sort((a, b) => {
-      let cmp = 0;
-      if (field === 'date') {
-        cmp = a.dateKey.localeCompare(b.dateKey);
-        if (cmp === 0) {
-          cmp = a.voucherNumber.localeCompare(
-            b.voucherNumber,
-            undefined,
-            NUMERIC_LOCALE_COMPARE_OPTIONS,
-          );
-        }
-      } else if (field === 'voucher_number') {
-        cmp = a.voucherNumber.localeCompare(
-          b.voucherNumber,
-          undefined,
-          NUMERIC_LOCALE_COMPARE_OPTIONS,
-        );
-      } else if (field === 'party') {
-        cmp = a.partyKey.localeCompare(b.partyKey);
-      } else if (field === 'amount') {
-        cmp = a.total - b.total;
-      } else if (field === 'items') {
-        cmp = a.itemCount - b.itemCount;
-      }
-      return order === 'asc' ? cmp : -cmp;
-    });
-  });
-
-  readonly filteredVouchers = computed(() =>
-    this.filteredIndexedVouchers().map((vm) => vm.voucher),
-  );
-
-  readonly totalVouchersAmount = computed(() => {
-    return this.filteredIndexedVouchers().reduce((acc, vm) => acc + vm.total, 0);
-  });
-
-  readonly averageVoucherAmount = computed(() => {
-    const list = this.filteredVouchers();
-    if (list.length === 0) return 0;
-    return this.totalVouchersAmount() / list.length;
-  });
-
-  readonly totalPages = computed(() => {
-    const sz = this.pageSize();
-    return Math.max(1, Math.ceil(this.filteredVouchers().length / sz));
-  });
-
-  readonly paginatedVouchers = computed(() => {
-    const list = this.filteredVouchers();
-    const sz = this.pageSize();
-    const page = Math.min(Math.max(1, this.currentPage()), this.totalPages());
-    const start = (page - 1) * sz;
-    return list.slice(start, start + sz);
-  });
+  private readonly queryParams = computed(() => ({
+    from_date: this.filterDatePreset() !== 'all' ? this.filterFromDate() || undefined : undefined,
+    to_date: this.filterDatePreset() !== 'all' ? this.filterToDate() || undefined : undefined,
+    voucher_types: this.filterVoucherTypes(),
+    q: this.searchQuery().trim() || undefined,
+    sort: this.sortField(),
+    order: this.sortOrder(),
+    page: this.currentPage(),
+    page_size: this.pageSize(),
+  }));
 
   constructor() {
     toObservable(this.voucherSearch)
       .pipe(debounceTime(200), takeUntilDestroyed(this.destroyRef))
-      .subscribe((value) => this.searchQuery.set(value));
+      .subscribe((value) => {
+        this.searchQuery.set(value);
+        this.currentPage.set(1);
+      });
 
-    this.loadVouchers();
-  }
-
-  loadVouchers(): void {
-    this.loading.set(true);
-    this.loadError.set(null);
-    this.tallyDataService
-      .getVouchers()
-      .pipe(takeUntilDestroyed(this.destroyRef))
+    toObservable(this.queryParams)
+      .pipe(
+        switchMap((params) => {
+          this.refreshing.set(true);
+          this.loadError.set(null);
+          return this.tallyDataService.getVouchers(params);
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
-        next: () => {
+        next: (res) => {
+          this.totalMatching.set(res.total);
+          this.totalSynced.set(res.total_synced ?? res.total);
+          this.summaryStats.set(
+            res.summary ?? {
+              total_amount: 0,
+              distinct_parties: 0,
+              vehicles_count: 0,
+            },
+          );
           this.loading.set(false);
+          this.refreshing.set(false);
           this.lastLoadedAt.set(new Date());
         },
         error: (err: HttpErrorResponse) => {
           this.loading.set(false);
+          this.refreshing.set(false);
           this.loadError.set(
             extractApiErrorMessage(err, 'Could not load synced vouchers.'),
           );
         },
       });
+
+    this.reloadTrigger$
+      .pipe(
+        switchMap(() => {
+          this.refreshing.set(true);
+          this.loadError.set(null);
+          return this.tallyDataService.getVouchers(this.queryParams());
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (res) => {
+          this.totalMatching.set(res.total);
+          this.totalSynced.set(res.total_synced ?? res.total);
+          this.summaryStats.set(
+            res.summary ?? {
+              total_amount: 0,
+              distinct_parties: 0,
+              vehicles_count: 0,
+            },
+          );
+          this.loading.set(false);
+          this.refreshing.set(false);
+          this.lastLoadedAt.set(new Date());
+        },
+        error: (err: HttpErrorResponse) => {
+          this.loading.set(false);
+          this.refreshing.set(false);
+          this.loadError.set(
+            extractApiErrorMessage(err, 'Could not load synced vouchers.'),
+          );
+        },
+      });
+  }
+
+  loadVouchers(): void {
+    this.detailCache.clear();
+    this.reloadTrigger$.next();
   }
 
   setSort(field: VoucherSortField): void {
@@ -335,8 +279,39 @@ export class VouchersPage implements OnDestroy {
     this.currentPage.set(1);
   }
 
-  openVoucherDetail(voucher: VoucherItem): void {
+  private voucherKey(voucher: VoucherItem): string {
+    return voucher.doc_id || voucher.external_id || voucher.guid;
+  }
+
+  private async resolveVoucherDetail(voucher: VoucherItem): Promise<VoucherItem> {
+    if (voucher.inventory_entries !== undefined && voucher.ledger_entries !== undefined) {
+      return voucher;
+    }
+    const key = this.voucherKey(voucher);
+    const cached = this.detailCache.get(key);
+    if (cached) return cached;
+    const detail = await firstValueFrom(this.tallyDataService.getVoucherDetail(key));
+    this.detailCache.set(key, detail);
+    return detail;
+  }
+
+  async openVoucherDetail(voucher: VoucherItem): Promise<void> {
     this.selectedVoucher.set(voucher);
+    try {
+      const detail = await this.resolveVoucherDetail(voucher);
+      if (
+        this.selectedVoucher() &&
+        this.voucherKey(this.selectedVoucher()!) === this.voucherKey(voucher)
+      ) {
+        this.selectedVoucher.set(detail);
+      }
+    } catch (err) {
+      this.pdfError.set(
+        err instanceof HttpErrorResponse
+          ? extractApiErrorMessage(err, 'Could not load voucher details')
+          : `Could not load voucher details: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   closeVoucherDetail(): void {
@@ -391,7 +366,10 @@ export class VouchersPage implements OnDestroy {
 
   isGeneratingPdfFor(action: PdfAction, voucher: VoucherItem): boolean {
     const current = this.generatingPdf();
-    return current?.action === action && current.voucher === voucher;
+    return (
+      current?.action === action &&
+      this.voucherKey(current.voucher) === this.voucherKey(voucher)
+    );
   }
 
   private async runPdfAction(
@@ -403,7 +381,8 @@ export class VouchersPage implements OnDestroy {
     this.pdfError.set(null);
     try {
       this.generatingPdf.set({ action, voucher });
-      const sale = mapVoucherToSaleRecord(voucher);
+      const detail = await this.resolveVoucherDetail(voucher);
+      const sale = mapVoucherToSaleRecord(detail);
       await operation(sale);
     } catch (err) {
       const msg =

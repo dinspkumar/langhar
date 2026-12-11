@@ -37,6 +37,7 @@ class SyncRunRecord(Base):
     """One manual sync run."""
 
     __tablename__ = "sync_runs"
+    __table_args__ = (Index("ix_sync_runs_status", "status"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     # running | succeeded | partial | failed | cancelled
@@ -89,6 +90,8 @@ class TallyDocRecord(Base):
     __tablename__ = "tally_docs"
     __table_args__ = (
         Index("ix_tally_docs_col_vdate", "collection", "voucher_date"),
+        Index("ix_tally_docs_col_vtype_vdate", "collection", "voucher_type", "voucher_date"),
+        Index("ix_tally_docs_col_name", "collection", "name"),
         Index("ix_tally_docs_col_period", "collection", "period_from", "period_to"),
     )
 
@@ -98,6 +101,12 @@ class TallyDocRecord(Base):
     name: Mapped[str | None] = mapped_column(String(500), nullable=True)
     voucher_date: Mapped[str | None] = mapped_column(String(10), nullable=True)
     voucher_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    voucher_number: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    party_name: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    party_ledger_name: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    vehicle_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    total_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    item_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     period_from: Mapped[str | None] = mapped_column(String(10), nullable=True)
     period_to: Mapped[str | None] = mapped_column(String(10), nullable=True)
     content_hash: Mapped[str] = mapped_column(String(32), nullable=False)

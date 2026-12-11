@@ -48,13 +48,24 @@ export interface VoucherItem {
     other_charges?: number;
   };
   total_amount?: number;
+  item_count?: number;
   narration?: string;
   reference?: string;
 }
 
+export interface VoucherSummaryStats {
+  total_amount: number;
+  distinct_parties: number;
+  vehicles_count: number;
+}
+
 export interface VouchersResponse {
   total: number;
+  total_synced?: number;
+  page?: number;
+  page_size?: number;
   voucher_types: string[];
+  summary?: VoucherSummaryStats;
   vouchers: VoucherItem[];
 }
 

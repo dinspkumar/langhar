@@ -388,6 +388,33 @@ def _seed_name_map(
     return mapping
 
 
+def _voucher_summary_columns(
+    collection_name: str, doc: dict[str, Any]
+) -> dict[str, Any]:
+    if collection_name != t.VOUCHERS:
+        return {
+            "voucher_number": None,
+            "party_name": None,
+            "party_ledger_name": None,
+            "vehicle_number": None,
+            "total_paise": None,
+            "item_count": None,
+        }
+    paise = doc.get("total_amount_paise")
+    if paise is None:
+        paise = t.money_pair(doc.get("total_amount"))[1]
+    raw_inv = doc.get("inventory_entries") or []
+    item_count = sum(1 for item in raw_inv if isinstance(item, dict))
+    return {
+        "voucher_number": _str(doc.get("voucher_number"), 120) or None,
+        "party_name": _str(doc.get("party_name") or doc.get("party_ledger_name"), 500) or None,
+        "party_ledger_name": _str(doc.get("party_ledger_name"), 500) or None,
+        "vehicle_number": _str(doc.get("vehicle_number"), 64) or None,
+        "total_paise": int(paise),
+        "item_count": item_count,
+    }
+
+
 def upsert_docs_batch(
     db_session: Session,
     collection_name: str,
@@ -454,6 +481,7 @@ def upsert_docs_batch(
                     "voucher_type": _str(doc.get("voucher_type"), 120) or None,
                     "period_from": _str(doc.get("period_from"), 10) or None,
                     "period_to": _str(doc.get("period_to"), 10) or None,
+                    **_voucher_summary_columns(collection_name, doc),
                     "content_hash": digest,
                     "data": doc,
                     "created_at": created_at,
@@ -471,6 +499,12 @@ def upsert_docs_batch(
                     "name": stmt.excluded.name,
                     "voucher_date": stmt.excluded.voucher_date,
                     "voucher_type": stmt.excluded.voucher_type,
+                    "voucher_number": stmt.excluded.voucher_number,
+                    "party_name": stmt.excluded.party_name,
+                    "party_ledger_name": stmt.excluded.party_ledger_name,
+                    "vehicle_number": stmt.excluded.vehicle_number,
+                    "total_paise": stmt.excluded.total_paise,
+                    "item_count": stmt.excluded.item_count,
                     "period_from": stmt.excluded.period_from,
                     "period_to": stmt.excluded.period_to,
                     "content_hash": stmt.excluded.content_hash,

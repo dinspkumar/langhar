@@ -9,7 +9,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { forkJoin } from 'rxjs';
+import { Observable, forkJoin, tap } from 'rxjs';
 import {
   MasterGroup,
   SyncedCompany,
@@ -48,8 +48,11 @@ export class AccountingPage {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly loading = signal(true);
+  readonly tabLoading = signal<AccountingTab | null>(null);
   readonly loadError = signal<string | null>(null);
   readonly activeTab = signal<AccountingTab>('trial-balance');
+  readonly tbLoaded = signal(false);
+  private readonly loadedTabs = new Set<AccountingTab>();
 
   readonly overview = signal<TallyOverviewResponse | null>(null);
 
@@ -86,8 +89,9 @@ export class AccountingPage {
   constructor() {
     this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((params) => {
       const tab = params.get('tab') as AccountingTab | null;
-      if (tab && TABS.includes(tab)) {
+      if (tab && TABS.includes(tab) && tab !== this.activeTab()) {
         this.activeTab.set(tab);
+        this.ensureTabLoaded(tab);
       }
     });
 
@@ -97,49 +101,93 @@ export class AccountingPage {
   loadAll(): void {
     this.loading.set(true);
     this.loadError.set(null);
+    this.loadedTabs.clear();
+    this.tbLoaded.set(false);
+    const currentTab = this.activeTab();
+
     forkJoin({
       overview: this.tallyDataService.getOverview(),
-      tb: this.tallyDataService.getTrialBalance(),
-      ledgers: this.tallyDataService.getLedgers(),
-      stockItems: this.tallyDataService.getStockItems(),
-      masters: this.tallyDataService.getMasters(),
+      tabData: this.fetchTab$(currentTab),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ overview, tb, ledgers, stockItems, masters }) => {
+        next: ({ overview }) => {
           this.overview.set(overview);
+          this.loadedTabs.add(currentTab);
+          this.loading.set(false);
+        },
+        error: (err: HttpErrorResponse) => {
+          this.loading.set(false);
+          this.loadError.set(
+            extractApiErrorMessage(err, 'Could not load synced Tally data from SQLite.'),
+          );
+        },
+      });
+  }
+
+  private ensureTabLoaded(tab: AccountingTab): void {
+    if (this.loadedTabs.has(tab) || this.loading()) return;
+    this.tabLoading.set(tab);
+    this.fetchTab$(tab)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.loadedTabs.add(tab);
+          if (this.tabLoading() === tab) this.tabLoading.set(null);
+        },
+        error: (err: HttpErrorResponse) => {
+          if (this.tabLoading() === tab) this.tabLoading.set(null);
+          this.loadError.set(
+            extractApiErrorMessage(err, 'Could not load synced Tally data from SQLite.'),
+          );
+        },
+      });
+  }
+
+  private fetchTab$(tab: AccountingTab): Observable<unknown> {
+    if (tab === 'trial-balance') {
+      return this.tallyDataService.getTrialBalance().pipe(
+        tap((tb) => {
           this.tbLines.set(tb.lines);
           this.tbPeriods.set(tb.periods);
           this.tbPeriodKey.set(
             tb.period_from || tb.period_to ? `${tb.period_from}|${tb.period_to}` : '',
           );
           this.tbTotals.set(tb.totals);
-
+          this.tbLoaded.set(true);
+        }),
+      );
+    }
+    if (tab === 'ledgers') {
+      return this.tallyDataService.getLedgers().pipe(
+        tap((ledgers) => {
           this.ledgers.set(ledgers.ledgers);
           this.ledgerGroups.set(ledgers.groups);
-
+        }),
+      );
+    }
+    if (tab === 'stock-items') {
+      return this.tallyDataService.getStockItems().pipe(
+        tap((stockItems) => {
           this.stockItems.set(stockItems.stock_items);
           this.stockGroups.set(stockItems.groups);
-
-          this.companies.set(masters.companies);
-          this.masterLedgerGroups.set(masters.ledger_groups);
-          this.masterStockGroups.set(masters.stock_groups);
-          this.units.set(masters.units);
-          this.godowns.set(masters.godowns);
-
-          this.loading.set(false);
-        },
-        error: (err: HttpErrorResponse) => {
-          this.loading.set(false);
-          this.loadError.set(
-            extractApiErrorMessage(err, 'Could not load synced Tally data from Firestore.'),
-          );
-        },
-      });
+        }),
+      );
+    }
+    return this.tallyDataService.getMasters().pipe(
+      tap((masters) => {
+        this.companies.set(masters.companies);
+        this.masterLedgerGroups.set(masters.ledger_groups);
+        this.masterStockGroups.set(masters.stock_groups);
+        this.units.set(masters.units);
+        this.godowns.set(masters.godowns);
+      }),
+    );
   }
 
   setTab(tab: AccountingTab): void {
     this.activeTab.set(tab);
+    this.ensureTabLoaded(tab);
     void this.router.navigate([], {
       relativeTo: this.route,
       queryParams: { tab },

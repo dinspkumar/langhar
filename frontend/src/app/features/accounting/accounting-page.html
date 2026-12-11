@@ -43,11 +43,11 @@
         <p class="page-kicker">Workspace</p>
         <h1 id="data-page-title">Accounting &amp; masters</h1>
         <p>
-          @if (companies()[0]; as company) {
+          @if (overview()?.companies?.[0] || companies()[0]; as company) {
             {{ company.name }}
             @if (company.gstin) { · GSTIN {{ company.gstin }} }
           } @else {
-            Browse trial balance, ledgers, stock items, and masters stored in Firestore.
+            Browse trial balance, ledgers, stock items, and masters stored in SQLite.
           }
           @if (overview()?.last_run; as run) {
             · Last sync {{ formatDateTime(run.finished_at || run.started_at) }}
@@ -110,7 +110,7 @@
       >
         <span class="material-symbols-outlined" aria-hidden="true">balance</span>
         <span>Trial balance</span>
-        <span class="tab-count-badge">{{ tbLines().length }}</span>
+        <span class="tab-count-badge">{{ tbLoaded() ? tbLines().length : count('trial_balance_lines') }}</span>
       </button>
       <button
         id="tab-ledgers"
@@ -123,7 +123,7 @@
       >
         <span class="material-symbols-outlined" aria-hidden="true">account_balance_wallet</span>
         <span>Ledgers</span>
-        <span class="tab-count-badge">{{ ledgers().length }}</span>
+        <span class="tab-count-badge">{{ count('ledgers') }}</span>
       </button>
       <button
         id="tab-stock-items"
@@ -136,7 +136,7 @@
       >
         <span class="material-symbols-outlined" aria-hidden="true">inventory_2</span>
         <span>Stock items</span>
-        <span class="tab-count-badge">{{ stockItems().length }}</span>
+        <span class="tab-count-badge">{{ count('stock_items') }}</span>
       </button>
       <button
         id="tab-masters"
