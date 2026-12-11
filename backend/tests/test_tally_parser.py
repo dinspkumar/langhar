@@ -179,7 +179,7 @@ def test_queries_never_force_current_company():
         build_trial_balance_query("20240101", "20240131"),
     ):
         assert "SVCURRENTCOMPANY" not in query
-        assert "ALTERID" not in query
+        assert "$AlterID" not in query
 
 
 def test_voucher_query_dates_and_collection_query():
@@ -194,3 +194,114 @@ def test_voucher_query_dates_and_collection_query():
     assert "<ID>LangharGroupCollection</ID>" in group_query
     assert "<TYPE>Group</TYPE>" in group_query
     assert "<ID>Company</ID>" in build_company_info_query()
+
+
+def test_parse_voucher_subcollections_and_flags():
+    xml = envelope(
+        """
+        <VOUCHER>
+          <GUID>v-sub-1</GUID>
+          <MASTERID>101</MASTERID>
+          <ALTERID>505</ALTERID>
+          <VOUCHERNUMBER>INV-42</VOUCHERNUMBER>
+          <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+          <DATE>20240415</DATE>
+          <EFFECTIVEDATE>20240416</EFFECTIVEDATE>
+          <ISOPTIONAL>No</ISOPTIONAL>
+          <ISPOSTDATED>No</ISPOSTDATED>
+          <ISCANCELLED>No</ISCANCELLED>
+          <ISINVOICE>Yes</ISINVOICE>
+          <IRN>irn-hash-123</IRN>
+          <PARTYLEDGERNAME>Acme Traders</PARTYLEDGERNAME>
+          <ALLLEDGERENTRIES.LIST>
+            <LEDGERNAME>Acme Traders</LEDGERNAME>
+            <AMOUNT>-1180.00</AMOUNT>
+            <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+            <BILLALLOCATIONS.LIST>
+              <NAME>INV-42</NAME>
+              <BILLTYPE>New Ref</BILLTYPE>
+              <AMOUNT>-1180.00</AMOUNT>
+              <BILLCREDITPERIOD>30 Days</BILLCREDITPERIOD>
+            </BILLALLOCATIONS.LIST>
+            <COSTCENTREALLOCATIONS.LIST>
+              <NAME>North Zone</NAME>
+              <AMOUNT>1180.00</AMOUNT>
+            </COSTCENTREALLOCATIONS.LIST>
+            <BANKALLOCATIONS.LIST>
+              <INSTRUMENTNUMBER>CHQ-99</INSTRUMENTNUMBER>
+              <INSTRUMENTDATE>20240415</INSTRUMENTDATE>
+              <TRANSACTIONTYPE>Cheque</TRANSACTIONTYPE>
+              <AMOUNT>1180.00</AMOUNT>
+            </BANKALLOCATIONS.LIST>
+          </ALLLEDGERENTRIES.LIST>
+          <ALLINVENTORYENTRIES.LIST>
+            <STOCKITEMNAME>Widget A</STOCKITEMNAME>
+            <BILLEDQTY>10 Nos</BILLEDQTY>
+            <RATE>100.00/Nos</RATE>
+            <AMOUNT>1000.00</AMOUNT>
+            <DISCOUNT>5</DISCOUNT>
+            <HSNCODE>8481</HSNCODE>
+            <BATCHALLOCATIONS.LIST>
+              <BATCHNAME>B1</BATCHNAME>
+              <GODOWNNAME>Main</GODOWNNAME>
+              <BILLEDQTY>6 Nos</BILLEDQTY>
+              <EXPIRYPERIOD>2025-12-31</EXPIRYPERIOD>
+              <MFDON>20240101</MFDON>
+            </BATCHALLOCATIONS.LIST>
+            <BATCHALLOCATIONS.LIST>
+              <BATCHNAME>B2</BATCHNAME>
+              <GODOWNNAME>East</GODOWNNAME>
+              <BILLEDQTY>4 Nos</BILLEDQTY>
+            </BATCHALLOCATIONS.LIST>
+          </ALLINVENTORYENTRIES.LIST>
+        </VOUCHER>
+        """
+    )
+    rows = parser.parse_tally_vouchers_xml(xml)
+    assert len(rows) == 1
+    v = rows[0]
+    assert v["master_id"] == "101"
+    assert v["alter_id"] == "505"
+    assert v["effective_date"] == "2024-04-16"
+    assert v["is_invoice"] is True
+    assert v["is_cancelled"] is False
+    assert v["irn"] == "irn-hash-123"
+    entry = v["ledger_entries"][0]
+    assert entry["bill_allocations"][0]["name"] == "INV-42"
+    assert entry["bill_allocations"][0]["credit_period"] == "30 Days"
+    assert entry["cost_centre_allocations"][0]["name"] == "North Zone"
+    assert entry["bank_allocations"][0]["instrument_number"] == "CHQ-99"
+    inv = v["inventory_entries"][0]
+    assert inv["discount"] == 5.0
+    assert inv["hsn_code"] == "8481"
+    assert len(inv["batches"]) == 2
+    assert inv["batches"][0]["mfd_on"] == "2024-01-01"
+
+
+def test_parse_additional_masters_xml():
+    vt = parser.parse_voucher_types_xml(
+        envelope('<VOUCHERTYPE NAME="Custom Sales"><GUID>vt-1</GUID><PARENT>Sales</PARENT><NUMBERINGMETHOD>Automatic</NUMBERINGMETHOD></VOUCHERTYPE>')
+    )
+    assert vt[0]["name"] == "Custom Sales"
+    assert vt[0]["numbering_method"] == "Automatic"
+
+    ccat = parser.parse_cost_categories_xml(
+        envelope('<COSTCATEGORY NAME="Regions"><GUID>ccat-1</GUID><ALLOCATEREVENUE>Yes</ALLOCATEREVENUE></COSTCATEGORY>')
+    )
+    assert ccat[0]["allocate_revenue"] is True
+
+    cc = parser.parse_cost_centres_xml(
+        envelope('<COSTCENTRE NAME="North"><GUID>cc-1</GUID><CATEGORY>Regions</CATEGORY></COSTCENTRE>')
+    )
+    assert cc[0]["category"] == "Regions"
+
+    sc = parser.parse_stock_categories_xml(
+        envelope('<STOCKCATEGORY NAME="Finished"><GUID>sc-1</GUID><PARENT>Primary</PARENT></STOCKCATEGORY>')
+    )
+    assert sc[0]["name"] == "Finished"
+
+    cur = parser.parse_currencies_xml(
+        envelope('<CURRENCY NAME="USD"><GUID>cur-1</GUID><SYMBOL>$</SYMBOL><FORMALNAME>US Dollar</FORMALNAME><DECIMALPLACES>2</DECIMALPLACES></CURRENCY>')
+    )
+    assert cur[0]["symbol"] == "$"
+    assert cur[0]["decimal_places"] == 2

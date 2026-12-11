@@ -20,19 +20,14 @@ from app.services.portable_export import (
     validate_export,
     write_export,
 )
-from app.services.target_db import load_firestore_config, make_target_client
+from app.services.target_db import build_configured_target_client
 
 router = APIRouter(prefix="/api/export", tags=["export"])
 
 
 # -- Injectable seams (patched by tests) ------------------------------------
 
-
-def _build_target_client() -> Any | None:
-    cfg = load_firestore_config()
-    if cfg is None:
-        return None
-    return make_target_client(cfg)
+_build_target_client = build_configured_target_client
 
 
 def _target_project_id() -> str | None:
@@ -59,7 +54,9 @@ def _close_client(client: Any) -> None:
 
 
 @router.get("/download")
-def download_export() -> FileResponse:
+def download_export(
+    from_date: str | None = None, to_date: str | None = None
+) -> FileResponse:
     client = _build_target_client()
     if client is None:
         raise HTTPException(status_code=422, detail="Firestore target not configured")
@@ -68,7 +65,13 @@ def download_export() -> FileResponse:
     tmp_path = Path(tmp_name)
     try:
         try:
-            write_export(client, tmp_path, project_id=_target_project_id())
+            write_export(
+                client,
+                tmp_path,
+                project_id=_target_project_id(),
+                from_date=from_date or None,
+                to_date=to_date or None,
+            )
         except Exception:
             _remove_temp_file(tmp_path)
             raise

@@ -167,6 +167,15 @@
                 >
                   Last 30 days
                 </button>
+                <button
+                  class="filter-pill"
+                  type="button"
+                  [class.active]="allHistory()"
+                  [disabled]="isRunning() || starting()"
+                  (click)="applyWindowPreset('all')"
+                >
+                  Full history (all years)
+                </button>
               </div>
 
               <div class="sync-window">
@@ -176,7 +185,7 @@
                     id="sync-from"
                     type="date"
                     [ngModel]="fromDate()"
-                    (ngModelChange)="fromDate.set($event)"
+                    (ngModelChange)="onFromDateChange($event)"
                     [disabled]="isRunning() || starting()"
                   />
                 </div>
@@ -271,7 +280,7 @@
       }
 
       @case ('backup') {
-        <app-backup-panel />
+        <app-backup-panel [fromDate]="fromDate()" [toDate]="toDate()" />
       }
     }
   </div>

@@ -54,22 +54,45 @@ _MASTER_ALIASES: dict[str, str] = {
 }
 
 _MASTER_FETCH_FIELDS: dict[str, str] = {
-    "Group": "Name,GUID,Parent",
+    "Group": (
+        "Name,GUID,Parent,AlterID,IsRevenue,AffectsGrossProfit,"
+        "IsSubledger,AddlAllocType"
+    ),
     "Ledger": (
-        "Name,GUID,Parent,OpeningBalance,OpeningBalanceType,BalanceType,"
-        "GSTIN,PartyGSTIN,GSTRegistrationType,PANNo,IncomeTaxNumber,"
-        "EMail,LedgerPhone,Phone,MailingName,Address,"
+        "Name,GUID,Parent,AlterID,MasterID,OpeningBalance,OpeningBalanceType,BalanceType,"
+        "IsBillWiseOn,CreditLimit,CreditDays,BillCreditPeriod,IsCostCentresOn,InterestRate,"
+        "GSTIN,PartyGSTIN,GSTRegistrationType,GSTType,HSNCode,PANNo,IncomeTaxNumber,"
+        "EMail,LedgerPhone,Phone,LedgerContact,LedgerMobile,Website,MailingName,Address,"
         "StateName,LedStateName,CountryName,PinCode,IsActive,"
+        "BankDetails,IFSCCode,AccountNumber,BranchName,BankName,"
         "LEDGSTREGDETAILS.LIST.GSTIN,LEDGSTREGDETAILS.LIST.GSTRegistrationType"
     ),
-    "StockGroup": "Name,GUID,Parent",
+    "StockGroup": "Name,GUID,Parent,AlterID,IsAddable",
     "StockItem": (
-        "Name,GUID,Parent,BaseUnits,BaseUnit,"
-        "OpeningBalance,OpeningRate,OpeningValue,"
-        "HSNCode,HSNDETAILS.LIST.HSNCode"
+        "Name,GUID,Parent,Category,AlterID,MasterID,BaseUnits,BaseUnit,"
+        "AdditionalUnits,Denominator,Conversion,"
+        "OpeningBalance,OpeningRate,OpeningValue,StandardCost,StandardPrice,"
+        "CostingMethod,ValuationMethod,ReorderLevel,MinimumLevel,"
+        "HSNCode,HSNDETAILS.LIST.HSNCode,"
+        "MRPDETAILS.LIST.MRPRate,MRPDETAILS.LIST.FROMDATE,"
+        "GSTDETAILS.LIST.APPLICABLEFROM,GSTDETAILS.LIST.HSNCODE,"
+        "GSTDETAILS.LIST.TAXABILITY,"
+        "GSTDETAILS.LIST.STATEWISEDETAILS.LIST.RATEDETAILS.LIST.GSTRATEDUTYHEAD,"
+        "GSTDETAILS.LIST.STATEWISEDETAILS.LIST.RATEDETAILS.LIST.GSTRATE"
     ),
-    "Unit": "Name,GUID,Symbol,OriginalName,IsSimpleUnit,IsBaseUnit",
-    "Godown": "Name,GUID,Parent",
+    "Unit": (
+        "Name,GUID,Symbol,OriginalName,IsSimpleUnit,IsBaseUnit,"
+        "AlterID,DecimalPlaces,BaseUnits,AdditionalUnits,Conversion"
+    ),
+    "Godown": "Name,GUID,Parent,AlterID,Address,HasNoSpace,HasNoStock,IsExternal,IsInternal",
+    "VoucherType": (
+        "Name,GUID,Parent,AlterID,NumberingMethod,IsDeemedPositive,"
+        "IsOptional,IsActive,BeginningNumber"
+    ),
+    "CostCategory": "Name,GUID,AlterID,AllocateRevenue,AllocateNonRevenue",
+    "CostCentre": "Name,GUID,Parent,Category,AlterID,Email,Phone",
+    "StockCategory": "Name,GUID,Parent,AlterID",
+    "Currency": "Name,GUID,Symbol,FormalName,DecimalPlaces,DecimalSymbol,AlterID,InMillions",
 }
 
 
@@ -101,6 +124,20 @@ def build_collection_query(collection_id: str) -> str:
     )
 
 
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _tdl_date_literal(value: Optional[str]) -> Optional[str]:
+    """``YYYYMMDD`` -> ``D-Mon-YYYY`` for TDL date formulae (None if invalid)."""
+    if not value or len(value) != 8 or not value.isdigit():
+        return None
+    month = int(value[4:6])
+    if not 1 <= month <= 12:
+        return None
+    return f"{int(value[6:])}-{_MONTHS[month - 1]}-{value[:4]}"
+
+
 def build_vouchers_query(
     from_date: Optional[str] = None,
     to_date: Optional[str] = None,
@@ -122,6 +159,22 @@ def build_vouchers_query(
 
     filters: list[str] = []
     formulae: list[str] = []
+    # Tally frequently ignores SVFROMDATE/SVTODATE for custom collections, so
+    # also restrict the collection itself by voucher date.
+    range_checks: list[str] = []
+    from_lit = _tdl_date_literal(from_date)
+    to_lit = _tdl_date_literal(to_date)
+    if from_lit:
+        range_checks.append(f'$Date >= $$Date:"{from_lit}"')
+    if to_lit:
+        range_checks.append(f'$Date <= $$Date:"{to_lit}"')
+    if range_checks:
+        filters.append("<FILTER>FilterByDateRange</FILTER>")
+        formulae.append(
+            '<SYSTEM TYPE="Formulae" NAME="FilterByDateRange">'
+            + " AND ".join(range_checks)
+            + "</SYSTEM>"
+        )
     if voucher_types:
         escaped_types = [escape(v, {'"': "&quot;"}) for v in voucher_types]
         type_checks = " OR ".join(
@@ -135,26 +188,56 @@ def build_vouchers_query(
     filters_xml = "\n            ".join(filters)
     formulae_xml = "\n          ".join(formulae)
 
-    # Fetch only data rendered on the voucher screen (proven in langhar-old).
+    # Fetch core voucher fields plus nested ledger, inventory, batch, bill,
+    # cost-centre, bank, and e-invoice/e-waybill sub-collections for mining.
     fetch_fields = (
-        "GUID,VOUCHERNUMBER,DATE,VOUCHERTYPENAME,"
+        "GUID,MASTERID,ALTERID,VOUCHERNUMBER,DATE,EFFECTIVEDATE,VOUCHERTYPENAME,"
+        "VOUCHERTYPEORIGNAME,ISOPTIONAL,ISPOSTDATED,ISCANCELLED,ISINVOICE,"
         "PARTYLEDGERNAME,PARTYNAME,STATENAME,PLACEOFSUPPLY,PARTYGSTIN,"
-        "BASICSHIPVESSELNO,VEHICLENO,EWAYBILLDETAILS.LIST.VEHICLENO,"
-        "EWAYBILLDETAILS.LIST.BASICSHIPVESSELNO,NARRATION,REFERENCE,"
+        "BASICBUYERNAME,CONSIGNEENAME,CONSIGNEEGSTIN,CONSIGNEESTATENAME,"
+        "IRN,IRNACKNO,IRNACKDATE,"
+        "BASICSHIPVESSELNO,VEHICLENO,"
+        "EWAYBILLDETAILS.LIST.EWAYBILLNO,EWAYBILLDETAILS.LIST.EWAYBILLDATE,"
+        "EWAYBILLDETAILS.LIST.VEHICLENO,EWAYBILLDETAILS.LIST.BASICSHIPVESSELNO,"
+        "NARRATION,REFERENCE,"
         "ALLLEDGERENTRIES.LIST.LEDGERNAME,ALLLEDGERENTRIES.LIST.AMOUNT,"
         "ALLLEDGERENTRIES.LIST.ISDEEMEDPOSITIVE,"
+        "ALLLEDGERENTRIES.LIST.BILLALLOCATIONS.LIST.NAME,"
+        "ALLLEDGERENTRIES.LIST.BILLALLOCATIONS.LIST.BILLTYPE,"
+        "ALLLEDGERENTRIES.LIST.BILLALLOCATIONS.LIST.AMOUNT,"
+        "ALLLEDGERENTRIES.LIST.BILLALLOCATIONS.LIST.BILLCREDITPERIOD,"
+        "ALLLEDGERENTRIES.LIST.COSTCENTREALLOCATIONS.LIST.NAME,"
+        "ALLLEDGERENTRIES.LIST.COSTCENTREALLOCATIONS.LIST.AMOUNT,"
+        "ALLLEDGERENTRIES.LIST.CATEGORYALLOCATIONS.LIST.CATEGORY,"
+        "ALLLEDGERENTRIES.LIST.CATEGORYALLOCATIONS.LIST.COSTCENTREALLOCATIONS.LIST.NAME,"
+        "ALLLEDGERENTRIES.LIST.CATEGORYALLOCATIONS.LIST.COSTCENTREALLOCATIONS.LIST.AMOUNT,"
+        "ALLLEDGERENTRIES.LIST.BANKALLOCATIONS.LIST.INSTRUMENTNUMBER,"
+        "ALLLEDGERENTRIES.LIST.BANKALLOCATIONS.LIST.INSTRUMENTDATE,"
+        "ALLLEDGERENTRIES.LIST.BANKALLOCATIONS.LIST.TRANSACTIONTYPE,"
+        "ALLLEDGERENTRIES.LIST.BANKALLOCATIONS.LIST.BANKERSDATE,"
+        "ALLLEDGERENTRIES.LIST.BANKALLOCATIONS.LIST.AMOUNT,"
+        "ALLLEDGERENTRIES.LIST.BANKALLOCATIONS.LIST.PAYMENTFAVOURING,"
         "ALLLEDGERENTRIES.LIST.INVENTORYALLOCATIONS.LIST.STOCKITEMNAME,"
         "ALLLEDGERENTRIES.LIST.INVENTORYALLOCATIONS.LIST.BILLEDQTY,"
         "ALLLEDGERENTRIES.LIST.INVENTORYALLOCATIONS.LIST.ACTUALQTY,"
         "ALLLEDGERENTRIES.LIST.INVENTORYALLOCATIONS.LIST.RATE,"
         "ALLLEDGERENTRIES.LIST.INVENTORYALLOCATIONS.LIST.AMOUNT,"
+        "ALLLEDGERENTRIES.LIST.INVENTORYALLOCATIONS.LIST.DISCOUNT,"
+        "ALLLEDGERENTRIES.LIST.INVENTORYALLOCATIONS.LIST.HSNCODE,"
         "ALLLEDGERENTRIES.LIST.INVENTORYALLOCATIONS.LIST.BATCHALLOCATIONS.LIST.BATCHNAME,"
         "ALLLEDGERENTRIES.LIST.INVENTORYALLOCATIONS.LIST.BATCHALLOCATIONS.LIST.GODOWNNAME,"
+        "ALLLEDGERENTRIES.LIST.INVENTORYALLOCATIONS.LIST.BATCHALLOCATIONS.LIST.EXPIRYPERIOD,"
+        "ALLLEDGERENTRIES.LIST.INVENTORYALLOCATIONS.LIST.BATCHALLOCATIONS.LIST.MFDON,"
+        "ALLLEDGERENTRIES.LIST.INVENTORYALLOCATIONS.LIST.BATCHALLOCATIONS.LIST.ORDERNO,"
         "ALLINVENTORYENTRIES.LIST.STOCKITEMNAME,ALLINVENTORYENTRIES.LIST.BILLEDQTY,"
         "ALLINVENTORYENTRIES.LIST.ACTUALQTY,ALLINVENTORYENTRIES.LIST.RATE,"
-        "ALLINVENTORYENTRIES.LIST.AMOUNT,"
+        "ALLINVENTORYENTRIES.LIST.AMOUNT,ALLINVENTORYENTRIES.LIST.DISCOUNT,"
+        "ALLINVENTORYENTRIES.LIST.HSNCODE,"
         "ALLINVENTORYENTRIES.LIST.BATCHALLOCATIONS.LIST.BATCHNAME,"
-        "ALLINVENTORYENTRIES.LIST.BATCHALLOCATIONS.LIST.GODOWNNAME"
+        "ALLINVENTORYENTRIES.LIST.BATCHALLOCATIONS.LIST.GODOWNNAME,"
+        "ALLINVENTORYENTRIES.LIST.BATCHALLOCATIONS.LIST.EXPIRYPERIOD,"
+        "ALLINVENTORYENTRIES.LIST.BATCHALLOCATIONS.LIST.MFDON,"
+        "ALLINVENTORYENTRIES.LIST.BATCHALLOCATIONS.LIST.ORDERNO"
     )
 
     tdl = f"""        <TDLMESSAGE>

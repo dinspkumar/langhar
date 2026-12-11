@@ -10,19 +10,14 @@ from sqlalchemy import desc
 from app.core.meta_db import session_scope
 from app.models import target as t
 from app.models.meta import SyncRunRecord
-from app.services.target_db import load_firestore_config, make_target_client
+from app.services.target_db import build_configured_target_client
 
 router = APIRouter(prefix="/api/tally", tags=["tally-data"])
 
 
 # -- Injectable seam (patched by tests) ------------------------------------
 
-
-def _build_target_client():
-    cfg = load_firestore_config()
-    if cfg is None:
-        return None
-    return make_target_client(cfg)
+_build_target_client = build_configured_target_client
 
 
 def _require_client():

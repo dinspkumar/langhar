@@ -315,6 +315,26 @@ class TallyClient:
         resp = self.send_xml_request(build_collection_query("Godown"))
         return tally_parser.parse_godowns_xml(resp)
 
+    def fetch_voucher_types(self) -> list[dict]:
+        resp = self.send_xml_request(build_collection_query("VoucherType"))
+        return tally_parser.parse_voucher_types_xml(resp)
+
+    def fetch_cost_categories(self) -> list[dict]:
+        resp = self.send_xml_request(build_collection_query("CostCategory"))
+        return tally_parser.parse_cost_categories_xml(resp)
+
+    def fetch_cost_centres(self) -> list[dict]:
+        resp = self.send_xml_request(build_collection_query("CostCentre"))
+        return tally_parser.parse_cost_centres_xml(resp)
+
+    def fetch_stock_categories(self) -> list[dict]:
+        resp = self.send_xml_request(build_collection_query("StockCategory"))
+        return tally_parser.parse_stock_categories_xml(resp)
+
+    def fetch_currencies(self) -> list[dict]:
+        resp = self.send_xml_request(build_collection_query("Currency"))
+        return tally_parser.parse_currencies_xml(resp)
+
     def fetch_vouchers(
         self,
         from_date: Optional[str] = None,

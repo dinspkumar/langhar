@@ -399,3 +399,80 @@ def test_batch_upsert_across_chunks_and_duplicates(client):
     assert tb["led-0"]["debit"] == "200.00"
     assert tb["led-0"]["closing_balance"] == "225.00"
     assert tb["led-0"]["closing_balance_paise"] == 22500
+
+
+def test_sync_additional_masters_and_all_history_from_books_from(client):
+    """Additional master collections sync and all_history resolves books_from."""
+
+    class RichTallyClient(FakeTallyClient):
+        def fetch_stock_categories(self):
+            return [{"name": "Finished", "guid": "sc-1", "parent_name": "", "raw": {}}]
+
+        def fetch_voucher_types(self):
+            return [
+                {
+                    "name": "Sales",
+                    "guid": "vt-1",
+                    "parent_name": "",
+                    "numbering_method": "Automatic",
+                    "is_deemed_positive": True,
+                    "is_optional": False,
+                    "is_active": True,
+                    "raw": {},
+                }
+            ]
+
+        def fetch_cost_categories(self):
+            return [
+                {
+                    "name": "Regions",
+                    "guid": "ccat-1",
+                    "allocate_revenue": True,
+                    "allocate_non_revenue": False,
+                    "raw": {},
+                }
+            ]
+
+        def fetch_cost_centres(self):
+            return [
+                {
+                    "name": "North",
+                    "guid": "cc-1",
+                    "parent_name": "",
+                    "category": "Regions",
+                    "raw": {},
+                }
+            ]
+
+        def fetch_currencies(self):
+            return [
+                {
+                    "name": "INR",
+                    "guid": "cur-1",
+                    "symbol": "₹",
+                    "formal_name": "Indian Rupee",
+                    "decimal_places": 2,
+                    "raw": {},
+                }
+            ]
+
+    fs_client = FakeFirestoreClient()
+    fake = RichTallyClient()
+    run_id = sync_engine.create_run_record(from_date="", to_date="2024-05-31")
+    result = sync_engine.run_sync(
+        run_id,
+        tally_cfg={"host": "localhost", "port": 9000, "company": "Acme Traders"},
+        target_client_factory=lambda: fs_client,
+        client_factory=lambda _cfg: fake,
+        from_date=None,
+        to_date="2024-05-31",
+        all_history=True,
+        meta_session_factory=session_scope,
+    )
+    assert result["status"] == "succeeded"
+    # FakeTallyClient company has books_from="2024-04-01", so monthly chunks start at 20240401
+    assert fake.voucher_calls[0][0] == "20240401"
+    assert fs_client.collection(t.VOUCHER_TYPES).document("vt-1").get().to_dict()["numbering_method"] == "Automatic"
+    assert fs_client.collection(t.COST_CENTRES).document("cc-1").get().to_dict()["cost_category_external_id"] == "ccat-1"
+    assert fs_client.collection(t.CURRENCIES).document("cur-1").get().to_dict()["symbol"] == "₹"
+    assert fs_client.collection(t.STOCK_CATEGORIES).document("sc-1").get().to_dict()["name"] == "Finished"

@@ -337,6 +337,79 @@ def _signed_balance(raw_amount: Any, balance_type: Any) -> Decimal:
 # --------------------------------------------------------------------------
 
 
+def _is_truthy(val: Any) -> bool:
+    return safe_str(val).lower() in ("yes", "true", "1")
+
+
+def _parse_bill_allocations(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    bills: list[dict[str, Any]] = []
+    for b in ensure_list(entry.get("BILLALLOCATIONS.LIST")):
+        if not isinstance(b, dict):
+            continue
+        name = safe_str(b.get("NAME"))
+        if not name:
+            continue
+        bills.append({
+            "name": name,
+            "bill_type": safe_str(b.get("BILLTYPE")),
+            "amount": abs(safe_float(b.get("AMOUNT"))),
+            "raw_amount": safe_float(b.get("AMOUNT")),
+            "credit_period": safe_str(b.get("BILLCREDITPERIOD")),
+        })
+    return bills
+
+
+def _parse_cost_centre_allocations(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    allocs: list[dict[str, Any]] = []
+    for cc in ensure_list(entry.get("COSTCENTREALLOCATIONS.LIST")):
+        if not isinstance(cc, dict):
+            continue
+        name = safe_str(cc.get("NAME"))
+        if name:
+            allocs.append({
+                "category": "",
+                "name": name,
+                "amount": abs(safe_float(cc.get("AMOUNT"))),
+                "raw_amount": safe_float(cc.get("AMOUNT")),
+            })
+    for cat in ensure_list(entry.get("CATEGORYALLOCATIONS.LIST")):
+        if not isinstance(cat, dict):
+            continue
+        category = safe_str(cat.get("CATEGORY"))
+        for cc in ensure_list(cat.get("COSTCENTREALLOCATIONS.LIST")):
+            if not isinstance(cc, dict):
+                continue
+            name = safe_str(cc.get("NAME"))
+            if name:
+                allocs.append({
+                    "category": category,
+                    "name": name,
+                    "amount": abs(safe_float(cc.get("AMOUNT"))),
+                    "raw_amount": safe_float(cc.get("AMOUNT")),
+                })
+    return allocs
+
+
+def _parse_bank_allocations(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    banks: list[dict[str, Any]] = []
+    for b in ensure_list(entry.get("BANKALLOCATIONS.LIST")):
+        if not isinstance(b, dict):
+            continue
+        inst_no = safe_str(b.get("INSTRUMENTNUMBER"))
+        tx_type = safe_str(b.get("TRANSACTIONTYPE"))
+        if not (inst_no or tx_type or b.get("AMOUNT")):
+            continue
+        banks.append({
+            "instrument_number": inst_no,
+            "instrument_date": parse_tally_date(b.get("INSTRUMENTDATE")),
+            "transaction_type": tx_type,
+            "bankers_date": parse_tally_date(b.get("BANKERSDATE")),
+            "amount": abs(safe_float(b.get("AMOUNT"))),
+            "payment_favouring": safe_str(b.get("PAYMENTFAVOURING")),
+        })
+    return banks
+
+
 def parse_inventory_entries(raw_entries: Any) -> list[dict[str, Any]]:
     items = []
     for entry in ensure_list(raw_entries):
@@ -371,6 +444,9 @@ def parse_inventory_entries(raw_entries: Any) -> list[dict[str, Any]]:
                     "billed_qty": b_billed,
                     "quantity": b_qty,
                     "unit": b_unit,
+                    "expiry_period": safe_str(b.get("EXPIRYPERIOD")),
+                    "mfd_on": parse_tally_date(b.get("MFDON")),
+                    "order_no": safe_str(b.get("ORDERNO")),
                 })
         items.append({
             "item_name": item_name,
@@ -382,6 +458,7 @@ def parse_inventory_entries(raw_entries: Any) -> list[dict[str, Any]]:
             "unit": unit,
             "amount": amount,
             "discount": discount,
+            "hsn_code": safe_str(entry.get("HSNCODE")),
             "batches": batch_list,
         })
     return items
@@ -415,6 +492,9 @@ def parse_ledger_entries(raw_entries: Any) -> tuple[list[dict[str, Any]], dict[s
             "amount": abs_amount,
             "raw_amount": raw_amount,
             "is_deemed_positive": is_positive,
+            "bill_allocations": _parse_bill_allocations(entry),
+            "cost_centre_allocations": _parse_cost_centre_allocations(entry),
+            "bank_allocations": _parse_bank_allocations(entry),
         })
     return ledgers, taxes
 
@@ -491,9 +571,17 @@ def parse_single_voucher(v_data: dict[str, Any]) -> dict[str, Any] | None:
 
     return {
         "guid": safe_str(v_data.get("GUID")),
+        "master_id": safe_str(v_data.get("MASTERID")),
+        "alter_id": safe_str(v_data.get("ALTERID")),
         "voucher_number": safe_str(v_data.get("VOUCHERNUMBER")),
         "voucher_type": raw_v_type.strip(),
         "date": parse_tally_date(v_data.get("DATE")),
+        "effective_date": parse_tally_date(v_data.get("EFFECTIVEDATE")),
+        "is_optional": _is_truthy(v_data.get("ISOPTIONAL")),
+        "is_postdated": _is_truthy(v_data.get("ISPOSTDATED")),
+        "is_cancelled": _is_truthy(v_data.get("ISCANCELLED")),
+        "is_invoice": _is_truthy(v_data.get("ISINVOICE")),
+        "irn": safe_str(v_data.get("IRN")),
         "vehicle_number": extract_vehicle_number(v_data, narration=narration, reference=reference),
         "party": {
             "ledger_name": party_ledger,
@@ -576,6 +664,79 @@ def parse_stock_groups_xml(xml_content: str) -> list[dict[str, Any]]:
 
 def parse_godowns_xml(xml_content: str) -> list[dict[str, Any]]:
     return _parse_named_masters(xml_content, "GODOWN")
+
+
+def parse_voucher_types_xml(xml_content: str) -> list[dict[str, Any]]:
+    out = []
+    for obj in parse_collection_xml(xml_content, "VOUCHERTYPE"):
+        name = _master_name(obj)
+        if not name:
+            continue
+        out.append({
+            "name": name,
+            "guid": safe_str(obj.get("GUID")),
+            "parent_name": safe_str(obj.get("PARENT")),
+            "numbering_method": safe_str(obj.get("NUMBERINGMETHOD")),
+            "is_deemed_positive": _is_truthy(obj.get("ISDEEMEDPOSITIVE")),
+            "is_optional": _is_truthy(obj.get("ISOPTIONAL")),
+            "is_active": safe_str(obj.get("ISACTIVE") or "yes").lower() not in ("no", "false", "0"),
+            "raw": obj,
+        })
+    return out
+
+
+def parse_cost_categories_xml(xml_content: str) -> list[dict[str, Any]]:
+    out = []
+    for obj in parse_collection_xml(xml_content, "COSTCATEGORY"):
+        name = _master_name(obj)
+        if not name:
+            continue
+        out.append({
+            "name": name,
+            "guid": safe_str(obj.get("GUID")),
+            "parent_name": "",
+            "allocate_revenue": _is_truthy(obj.get("ALLOCATEREVENUE")),
+            "allocate_non_revenue": _is_truthy(obj.get("ALLOCATENONREVENUE")),
+            "raw": obj,
+        })
+    return out
+
+
+def parse_cost_centres_xml(xml_content: str) -> list[dict[str, Any]]:
+    out = []
+    for obj in parse_collection_xml(xml_content, "COSTCENTRE"):
+        name = _master_name(obj)
+        if not name:
+            continue
+        out.append({
+            "name": name,
+            "guid": safe_str(obj.get("GUID")),
+            "parent_name": safe_str(obj.get("PARENT")),
+            "category": safe_str(obj.get("CATEGORY")),
+            "raw": obj,
+        })
+    return out
+
+
+def parse_stock_categories_xml(xml_content: str) -> list[dict[str, Any]]:
+    return _parse_named_masters(xml_content, "STOCKCATEGORY")
+
+
+def parse_currencies_xml(xml_content: str) -> list[dict[str, Any]]:
+    out = []
+    for obj in parse_collection_xml(xml_content, "CURRENCY"):
+        name = _master_name(obj)
+        if not name:
+            continue
+        out.append({
+            "name": name,
+            "guid": safe_str(obj.get("GUID")),
+            "symbol": safe_str(obj.get("SYMBOL")) or name,
+            "formal_name": safe_str(obj.get("FORMALNAME")),
+            "decimal_places": int(safe_float(obj.get("DECIMALPLACES"), 2)),
+            "raw": obj,
+        })
+    return out
 
 
 def parse_ledgers_xml(xml_content: str) -> list[dict[str, Any]]:

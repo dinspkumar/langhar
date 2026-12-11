@@ -111,8 +111,12 @@ def test_document_formatting_helpers():
         format_item_qty_with_unit(
             {"billed_qty": "25.00 QTL = 100 BAG", "quantity": 25, "unit": "BAG"}
         )
-        == "100 BAG"
+        == "100 BAGS"
     )
+    assert format_item_qty_with_unit({"quantity": 1, "unit": "BAG"}) == "1 BAG"
+    assert format_item_qty_with_unit({"quantity": 1.0, "unit": "BAGS"}) == "1 BAG"
+    assert format_item_qty_with_unit({"quantity": 2, "unit": "bag"}) == "2 bags"
+    assert format_item_qty_with_unit({"quantity": 50, "unit": "QTL"}) == "50 QTL"
     assert format_item_qty_with_unit({"quantity": 12.0}) == "12"
     assert (
         indian_amount_in_words(259087.50)

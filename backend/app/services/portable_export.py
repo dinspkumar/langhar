@@ -31,9 +31,14 @@ ORDER = [
     "ledger_groups",
     "ledgers",
     "stock_groups",
+    "stock_categories",
     "units",
     "stock_items",
     "godowns",
+    "voucher_types",
+    "cost_categories",
+    "cost_centres",
+    "currencies",
     "vouchers",
     "voucher_entries",
     "voucher_inventory_entries",
@@ -45,9 +50,14 @@ _SIMPLE_COLLECTIONS = (
     "ledger_groups",
     "ledgers",
     "stock_groups",
+    "stock_categories",
     "units",
     "stock_items",
     "godowns",
+    "voucher_types",
+    "cost_categories",
+    "cost_centres",
+    "currencies",
     "trial_balance_lines",
 )
 
@@ -86,8 +96,18 @@ def _strip_helper_fields(doc: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
-def build_export(fs_client: Any, *, project_id: str | None = None) -> dict:
-    """Read every target collection from Firestore into a portable v1 dict."""
+def build_export(
+    fs_client: Any,
+    *,
+    project_id: str | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+) -> dict:
+    """Read every target collection from Firestore into a portable v1 dict.
+
+    ``from_date``/``to_date`` (ISO ``YYYY-MM-DD``, inclusive) limit vouchers
+    (and their entries) by ``voucher_date``; masters are always exported.
+    """
     tables: dict[str, list[dict[str, Any]]] = {name: [] for name in ORDER}
 
     for name in _SIMPLE_COLLECTIONS:
@@ -105,6 +125,11 @@ def build_export(fs_client: Any, *, project_id: str | None = None) -> dict:
 
     for snap in fs_client.collection(t.VOUCHERS).stream():
         doc = snap.to_dict() or {}
+        v_date = str(doc.get("voucher_date") or "")[:10]
+        if from_date and (not v_date or v_date < from_date[:10]):
+            continue
+        if to_date and (not v_date or v_date > to_date[:10]):
+            continue
         v_ext = doc.get("external_id") or snap.id
         voucher_row = _strip_helper_fields(
             {k: v for k, v in doc.items() if k not in ("entries", "inventory_entries")}
@@ -158,9 +183,18 @@ def validate_export(data: Any) -> None:
         )
 
 
-def write_export(fs_client: Any, path: str | Path, *, project_id: str | None = None) -> dict:
+def write_export(
+    fs_client: Any,
+    path: str | Path,
+    *,
+    project_id: str | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+) -> dict:
     """Build the export and write it as compact JSON to ``path``."""
-    data = build_export(fs_client, project_id=project_id)
+    data = build_export(
+        fs_client, project_id=project_id, from_date=from_date, to_date=to_date
+    )
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open("w", encoding="utf-8") as handle:

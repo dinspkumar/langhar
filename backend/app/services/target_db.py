@@ -152,3 +152,11 @@ def test_connection(timeout_seconds: int = 5) -> DbTestResult:
     finally:
         if client is not None and hasattr(client, "close"):
             client.close()
+
+
+def build_configured_target_client() -> Any | None:
+    """Load the active Firestore config and return a target client, or None if unconfigured."""
+    cfg = load_firestore_config()
+    if cfg is None:
+        return None
+    return make_target_client(cfg)

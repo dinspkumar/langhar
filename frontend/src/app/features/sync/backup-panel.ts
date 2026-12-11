@@ -1,5 +1,5 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ExportImportService } from '../../core/services/export-import.service';
 import { extractApiErrorMessage } from '../../core/utils/api-error';
@@ -99,6 +99,10 @@ function filenameFromContentDisposition(header: string | null): string | null {
             </p>
           </header>
           <div class="panel-content">
+            <p class="panel-subtitle">
+              Vouchers exported: {{ fromDate() || 'beginning' }} to {{ toDate() || 'latest' }}
+              (dates selected on the Run tab). Masters are always included.
+            </p>
             <button type="button" [disabled]="busy()" (click)="exportToFile()">
               @if (exporting()) {
                 <span class="spinner spinner-light" aria-hidden="true"></span> Exporting…
@@ -168,6 +172,8 @@ export class BackupPanel {
   private readonly exportImportService = inject(ExportImportService);
   private readonly destroyRef = inject(DestroyRef);
 
+  readonly fromDate = input<string>('');
+  readonly toDate = input<string>('');
   readonly exporting = signal(false);
   readonly importing = signal(false);
   readonly busy = computed(() => this.exporting() || this.importing());
@@ -180,7 +186,7 @@ export class BackupPanel {
     this.success.set(null);
     this.exporting.set(true);
     this.exportImportService
-      .download()
+      .download(this.fromDate(), this.toDate())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {

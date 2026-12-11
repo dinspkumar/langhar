@@ -23,6 +23,11 @@ STOCK_GROUPS = "stock_groups"
 UNITS = "units"
 STOCK_ITEMS = "stock_items"
 GODOWNS = "godowns"
+VOUCHER_TYPES = "voucher_types"
+COST_CATEGORIES = "cost_categories"
+COST_CENTRES = "cost_centres"
+STOCK_CATEGORIES = "stock_categories"
+CURRENCIES = "currencies"
 VOUCHERS = "vouchers"
 TRIAL_BALANCE_LINES = "trial_balance_lines"
 
@@ -34,6 +39,11 @@ TARGET_COLLECTIONS = (
     UNITS,
     STOCK_ITEMS,
     GODOWNS,
+    VOUCHER_TYPES,
+    COST_CATEGORIES,
+    COST_CENTRES,
+    STOCK_CATEGORIES,
+    CURRENCIES,
     VOUCHERS,
     TRIAL_BALANCE_LINES,
 )

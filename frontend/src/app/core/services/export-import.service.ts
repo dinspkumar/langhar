@@ -12,8 +12,12 @@ export class ExportImportService {
   private readonly http = inject(HttpClient);
 
   /** Downloads the export file; the full response carries the server filename. */
-  download(): Observable<HttpResponse<Blob>> {
+  download(fromDate?: string, toDate?: string): Observable<HttpResponse<Blob>> {
+    const params: Record<string, string> = {};
+    if (fromDate) params['from_date'] = fromDate;
+    if (toDate) params['to_date'] = toDate;
     return this.http.get('/api/export/download', {
+      params,
       observe: 'response',
       responseType: 'blob',
     });

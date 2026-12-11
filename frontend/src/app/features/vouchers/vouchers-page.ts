@@ -1,4 +1,4 @@
-import { CommonModule } from '@angular/common';
+import { DatePipe, DecimalPipe } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
@@ -29,11 +29,14 @@ import {
   normalizeVoucherDate,
 } from '../../core/utils/voucher-utils';
 import { PageGate } from '../../shared/components/page-gate/page-gate';
+import { TablePagination } from '../../shared/components/table-pagination/table-pagination';
 import { PdfPreviewModal } from './pdf-preview-modal';
 import { DrawerPdfAction, VoucherDetailDrawer } from './voucher-detail-drawer';
 
 export type VoucherSortField = 'date' | 'voucher_number' | 'party' | 'amount' | 'items';
 export type SortOrder = 'asc' | 'desc';
+export const DEFAULT_VOUCHER_TYPES = ['RICE SALES', 'RICE SALES TAXABLE'] as const;
+const DEFAULT_VOUCHER_TYPE_KEYS = DEFAULT_VOUCHER_TYPES.map((type) => type.toLowerCase());
 type PdfAction =
   | 'view-invoice'
   | 'view-delivery-note'
@@ -59,7 +62,16 @@ const NUMERIC_LOCALE_COMPARE_OPTIONS: Intl.CollatorOptions = {
 @Component({
   selector: 'app-vouchers-page',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, PageGate, VoucherDetailDrawer, PdfPreviewModal],
+  imports: [
+    DatePipe,
+    DecimalPipe,
+    FormsModule,
+    RouterLink,
+    PageGate,
+    TablePagination,
+    VoucherDetailDrawer,
+    PdfPreviewModal,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './vouchers-page.css',
   templateUrl: './vouchers-page.html',
@@ -99,7 +111,7 @@ export class VouchersPage implements OnDestroy {
 
   readonly voucherSearch = signal('');
   readonly searchQuery = signal('');
-  readonly filterVoucherType = signal('all');
+  readonly filterVoucherTypes = signal<string[]>([...DEFAULT_VOUCHER_TYPE_KEYS]);
   readonly filterDatePreset = signal<DatePreset>('all');
   readonly filterFromDate = signal('');
   readonly filterToDate = signal('');
@@ -152,7 +164,7 @@ export class VouchersPage implements OnDestroy {
   readonly activeFilterCount = computed(() => {
     let count = 0;
     if (this.voucherSearch().trim()) count++;
-    if (this.filterVoucherType() !== 'all') count++;
+    if (!this.isDefaultVoucherTypeSelection()) count++;
     if (this.filterDatePreset() !== 'all') count++;
     return count;
   });
@@ -160,10 +172,10 @@ export class VouchersPage implements OnDestroy {
   private readonly filteredIndexedVouchers = computed<IndexedVoucher[]>(() => {
     let list = this.voucherIndex();
 
-    const typeFilter = this.filterVoucherType();
-    if (typeFilter !== 'all') {
-      const target = typeFilter.toLowerCase();
-      list = list.filter((vm) => vm.voucherTypeKey === target);
+    const selectedTypes = this.filterVoucherTypes();
+    if (selectedTypes.length > 0) {
+      const allowed = new Set(selectedTypes);
+      list = list.filter((vm) => allowed.has(vm.voucherTypeKey));
     }
 
     const query = this.searchQuery().toLowerCase().trim();
@@ -285,8 +297,26 @@ export class VouchersPage implements OnDestroy {
     this.currentPage.set(1);
   }
 
-  setVoucherTypeFilter(type: string): void {
-    this.filterVoucherType.set(type);
+  isVoucherTypeSelected(type: string): boolean {
+    return this.filterVoucherTypes().includes(type.toLowerCase());
+  }
+
+  private isDefaultVoucherTypeSelection(): boolean {
+    const selected = this.filterVoucherTypes();
+    if (selected.length !== DEFAULT_VOUCHER_TYPE_KEYS.length) return false;
+    return DEFAULT_VOUCHER_TYPE_KEYS.every((key) => selected.includes(key));
+  }
+
+  selectAllVoucherTypes(): void {
+    this.filterVoucherTypes.set([]);
+    this.currentPage.set(1);
+  }
+
+  toggleVoucherTypeFilter(type: string): void {
+    const key = type.toLowerCase();
+    this.filterVoucherTypes.update((current) =>
+      current.includes(key) ? current.filter((item) => item !== key) : [...current, key],
+    );
     this.currentPage.set(1);
   }
 
@@ -303,28 +333,10 @@ export class VouchersPage implements OnDestroy {
   resetAllFilters(): void {
     this.voucherSearch.set('');
     this.searchQuery.set('');
-    this.filterVoucherType.set('all');
+    this.filterVoucherTypes.set([...DEFAULT_VOUCHER_TYPE_KEYS]);
     this.filterDatePreset.set('all');
     this.filterFromDate.set('');
     this.filterToDate.set('');
-    this.currentPage.set(1);
-  }
-
-  nextPage(): void {
-    if (this.currentPage() < this.totalPages()) {
-      this.currentPage.update((p) => p + 1);
-    }
-  }
-
-  prevPage(): void {
-    if (this.currentPage() > 1) {
-      this.currentPage.update((p) => p - 1);
-    }
-  }
-
-  setPageSize(size: number): void {
-    const sz = Math.min(200, Math.max(15, Math.floor(size) || 15));
-    this.pageSize.set(sz);
     this.currentPage.set(1);
   }
 

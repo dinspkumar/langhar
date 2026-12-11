@@ -12,9 +12,10 @@ SyncStepStatus = Literal["pending", "running", "succeeded", "failed", "skipped"]
 class SyncRunCreate(BaseModel):
     # ISO dates (yyyy-mm-dd) from the frontend date inputs, or YYYYMMDD.
     # Both optional: the backend defaults to the current Indian financial
-    # year (1 Apr) through today.
+    # year (1 Apr) through today, or company books_from when all_history=True.
     from_date: Optional[str] = None
     to_date: Optional[str] = None
+    all_history: bool = False
 
 
 class SyncStepOut(BaseModel):

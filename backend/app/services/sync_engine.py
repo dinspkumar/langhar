@@ -21,6 +21,7 @@ Signed-money convention throughout: **positive = Dr, negative = Cr**.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from collections.abc import Callable, Iterator
@@ -33,6 +34,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from app.core.meta_db import session_scope as default_session_scope
 from app.models import target as t
 from app.models.meta import SyncRunRecord
+from app.services import firestore_guard as g
 from app.tally.company import company_matches
 from app.tally.parser import safe_decimal, safe_float
 
@@ -44,9 +46,14 @@ STEP_NAMES = [
     "ledger_groups",
     "ledgers",
     "stock_groups",
+    "stock_categories",
     "units",
     "stock_items",
     "godowns",
+    "voucher_types",
+    "cost_categories",
+    "cost_centres",
+    "currencies",
     "vouchers",
     "trial_balance",
 ]
@@ -280,6 +287,25 @@ class _RunRecorder:
 # --------------------------------------------------------------------------
 
 
+_HASH_FIELD = "_content_hash"
+_NAME_MAPS: dict[tuple[int, str], dict[str, str]] = {}
+_DIRTY: set[tuple[int, str]] = set()
+
+
+def _content_hash(doc: dict[str, Any]) -> str:
+    stable = {
+        k: v for k, v in doc.items() if k not in ("created_at", "updated_at", _HASH_FIELD)
+    }
+    payload = json.dumps(stable, sort_keys=True, default=str, ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def _invalidate_collection(fs_client: Any, collection_name: str) -> None:
+    key = (id(fs_client), collection_name)
+    _NAME_MAPS.pop(key, None)
+    _DIRTY.add(key)
+
+
 def upsert_docs_batch(
     fs_client: Any,
     collection_name: str,
@@ -304,52 +330,120 @@ def upsert_docs_batch(
     ordered = list(deduped.items())
     written: dict[str, dict[str, Any]] = {}
     now = _now_iso()
+    chunk_size = min(chunk_size, g.MAX_BATCH_OPS)
 
     for offset in range(0, len(ordered), chunk_size):
         chunk = ordered[offset : offset + chunk_size]
         refs = [col_ref.document(doc_id_fn(key)) for key, _ in chunk]
-        existing_created: dict[str, str] = {}
-        for snap in fs_client.get_all(refs):
-            if snap.exists:
-                data = snap.to_dict() or {}
-                if data.get("created_at"):
-                    existing_created[snap.id] = str(data["created_at"])
 
-        batch = fs_client.batch()
+        # One read per doc, limited to the two fields we need (cheap on the wire).
+        g.charge("reads", len(refs))
+        existing: dict[str, dict[str, Any]] = {}
+        for snap in g.with_backoff(
+            lambda: list(fs_client.get_all(refs, field_paths=["created_at", _HASH_FIELD]))
+        ):
+            if snap.exists:
+                existing[snap.id] = snap.to_dict() or {}
+
+        pending: list[tuple[str, Any, dict[str, Any], int]] = []
         for (key, values), ref in zip(chunk, refs):
             doc = dict(values)
             doc.setdefault("external_id", key)
-            doc["created_at"] = existing_created.get(ref.id, doc.get("created_at") or now)
-            doc["updated_at"] = now
-            batch.set(ref, doc)
-            written[key] = doc
-        batch.commit()
+            digest = _content_hash(doc)
+            prior = existing.get(ref.id)
+            if prior is not None and prior.get(_HASH_FIELD) == digest:
+                continue  # unchanged: skip the write entirely
+            doc[_HASH_FIELD] = digest
+            fitted = g.fit_document(doc, key)
+            if fitted is None:
+                continue
+            fitted["created_at"] = (
+                (prior or {}).get("created_at") or fitted.get("created_at") or now
+            )
+            fitted["updated_at"] = now
+            pending.append((key, ref, fitted, g.estimate_bytes(fitted)))
 
+        # Commit in groups bounded by op count and request size (10 MiB limit).
+        group: list[tuple[str, Any, dict[str, Any], int]] = []
+        group_bytes = 0
+        for entry in [*pending, None]:
+            if entry is not None and (
+                not group
+                or (
+                    len(group) < g.MAX_BATCH_OPS
+                    and group_bytes + entry[3] <= g.MAX_COMMIT_BYTES
+                )
+            ):
+                group.append(entry)
+                group_bytes += entry[3]
+                continue
+            if group:
+                g.charge("writes", len(group))
+                batch = fs_client.batch()
+                for _key, ref, doc, _size in group:
+                    batch.set(ref, doc)
+                g.with_backoff(batch.commit)
+                for key, _ref, doc, _size in group:
+                    written[key] = doc
+            group = [entry] if entry is not None else []
+            group_bytes = entry[3] if entry is not None else 0
+
+    if written:
+        _invalidate_collection(fs_client, collection_name)
+    logger.info(
+        "%s: %d submitted, %d written, %d unchanged/skipped",
+        collection_name,
+        len(ordered),
+        len(written),
+        len(ordered) - len(written),
+    )
     return written
 
 
 def delete_docs_batch(fs_client: Any, refs: list[Any], chunk_size: int = _BATCH_SIZE) -> None:
     for offset in range(0, len(refs), chunk_size):
+        part = refs[offset : offset + chunk_size]
+        g.charge("deletes", len(part))
         batch = fs_client.batch()
-        for ref in refs[offset : offset + chunk_size]:
+        for ref in part:
             batch.delete(ref)
-        batch.commit()
+        g.with_backoff(batch.commit)
 
 
 def _name_map(fs_client: Any, collection_name: str) -> dict[str, str]:
-    """Case-folded master name -> external_id, from Firestore."""
+    """Case-folded master name -> external_id, from Firestore.
+
+    Cached per run (each full-collection stream bills one read per document);
+    the cache entry is dropped whenever the collection is written.
+    """
+    cache_key = (id(fs_client), collection_name)
+    cached = _NAME_MAPS.get(cache_key)
+    if cached is not None:
+        return cached
     mapping: dict[str, str] = {}
+    count = 0
     for snap in fs_client.collection(collection_name).stream():
+        count += 1
         data = snap.to_dict() or {}
         name = data.get("name")
         ext_id = data.get("external_id") or snap.id
         if name:
             mapping[str(name).strip().casefold()] = str(ext_id)
+    g.charge("reads", count)
+    _NAME_MAPS[cache_key] = mapping
     return mapping
 
 
 def _resolve_parent_links(fs_client: Any, collection_name: str, parent_fk: str) -> None:
-    """Fill ``parent_fk`` from ``parent_name`` via the name map (second pass)."""
+    """Fill ``parent_fk`` from ``parent_name`` via the name map (second pass).
+
+    Skipped when the collection had no writes since the last resolve (links
+    only change when documents change), saving a full-collection read.
+    """
+    dirty_key = (id(fs_client), collection_name)
+    if dirty_key not in _DIRTY:
+        return
+    _DIRTY.discard(dirty_key)
     docs: list[tuple[Any, dict[str, Any]]] = []
     mapping: dict[str, str] = {}
     for snap in fs_client.collection(collection_name).stream():
@@ -382,11 +476,24 @@ def _resolve_parent_links(fs_client: Any, collection_name: str, parent_fk: str) 
 
 
 class _SyncContext:
-    def __init__(self, client: Any, tally_cfg: dict, start: date, end: date):
+    def __init__(
+        self,
+        client: Any,
+        tally_cfg: dict,
+        start: date,
+        end: date,
+        *,
+        all_history: bool = False,
+        run_id: int | None = None,
+        meta_session_factory: Callable = default_session_scope,
+    ):
         self.client = client
         self.tally_cfg = tally_cfg
         self.start = start
         self.end = end
+        self.all_history = all_history
+        self.run_id = run_id
+        self.meta_session_factory = meta_session_factory
         self.company_name = ""
         self.company_external_id: str | None = None
         self.ledger_map: dict[str, str] = {}
@@ -432,12 +539,14 @@ def _step_companies(ctx: _SyncContext, fs_client: Any) -> int:
         return 1
 
     matched_ext: str | None = None
+    matched_books_from: date | None = None
     items: list[tuple[str, dict[str, Any]]] = []
     for row in rows:
         name = _str(row.get("name"))
         if not name:
             continue
         ext = synthetic_external_id("company", [name], _str(row.get("guid")))
+        books_from_iso = t.iso_date_str(row.get("books_from"))
         items.append(
             (
                 ext,
@@ -445,7 +554,7 @@ def _step_companies(ctx: _SyncContext, fs_client: Any) -> int:
                     "external_id": ext,
                     "guid": _str(row.get("guid")) or None,
                     "name": name,
-                    "books_from": t.iso_date_str(row.get("books_from")),
+                    "books_from": books_from_iso,
                     "state": _str(row.get("state")),
                     "country": _str(row.get("country")),
                     "gstin": _str(row.get("gstin"), 20),
@@ -454,10 +563,11 @@ def _step_companies(ctx: _SyncContext, fs_client: Any) -> int:
                 },
             )
         )
-        if ctx.company_name and company_matches(name, ctx.company_name):
+        is_match = (ctx.company_name and company_matches(name, ctx.company_name)) or len(rows) == 1
+        if is_match:
             matched_ext = ext
-        elif len(rows) == 1:
-            matched_ext = ext
+            if books_from_iso:
+                matched_books_from = parse_sync_date(books_from_iso)
 
     upsert_docs_batch(fs_client, t.COMPANIES, items)
     if matched_ext is None:
@@ -465,6 +575,13 @@ def _step_companies(ctx: _SyncContext, fs_client: Any) -> int:
             f"Synced company list does not include the active company '{ctx.company_name}'."
         )
     ctx.company_external_id = matched_ext
+    if ctx.all_history and matched_books_from and matched_books_from <= ctx.end:
+        ctx.start = matched_books_from
+        if ctx.run_id is not None:
+            with ctx.meta_session_factory() as session:
+                run_row = session.get(SyncRunRecord, ctx.run_id)
+                if run_row is not None:
+                    run_row.from_date = ctx.start.isoformat()
     return len(rows)
 
 
@@ -648,6 +765,137 @@ def _step_godowns(ctx: _SyncContext, fs_client: Any) -> int:
     return len(rows)
 
 
+def _fetch_optional(client: Any, method_name: str) -> list[dict[str, Any]]:
+    fn = getattr(client, method_name, None)
+    if fn is None:
+        return []
+    return fn() or []
+
+
+def _step_stock_categories(ctx: _SyncContext, fs_client: Any) -> int:
+    return _named_masters_step(
+        ctx,
+        fs_client,
+        lambda: _fetch_optional(ctx.client, "fetch_stock_categories"),
+        t.STOCK_CATEGORIES,
+    )
+
+
+def _step_voucher_types(ctx: _SyncContext, fs_client: Any) -> int:
+    rows = _fetch_optional(ctx.client, "fetch_voucher_types")
+    items: list[tuple[str, dict[str, Any]]] = []
+    for row in rows:
+        name = _str(row.get("name"))
+        if not name:
+            continue
+        ext = synthetic_external_id("voucher_type", [name], _str(row.get("guid")))
+        items.append(
+            (
+                ext,
+                {
+                    "external_id": ext,
+                    "guid": _str(row.get("guid")) or None,
+                    "name": name,
+                    "parent_name": _str(row.get("parent_name")),
+                    "parent_external_id": None,
+                    "numbering_method": _str(row.get("numbering_method")),
+                    "is_deemed_positive": bool(row.get("is_deemed_positive", False)),
+                    "is_optional": bool(row.get("is_optional", False)),
+                    "is_active": bool(row.get("is_active", True)),
+                    "company_external_id": ctx.company_external_id,
+                    "raw_payload": _clean_raw(row.get("raw")),
+                },
+            )
+        )
+    upsert_docs_batch(fs_client, t.VOUCHER_TYPES, items)
+    _resolve_parent_links(fs_client, t.VOUCHER_TYPES, "parent_external_id")
+    return len(rows)
+
+
+def _step_cost_categories(ctx: _SyncContext, fs_client: Any) -> int:
+    rows = _fetch_optional(ctx.client, "fetch_cost_categories")
+    items: list[tuple[str, dict[str, Any]]] = []
+    for row in rows:
+        name = _str(row.get("name"))
+        if not name:
+            continue
+        ext = synthetic_external_id("cost_category", [name], _str(row.get("guid")))
+        items.append(
+            (
+                ext,
+                {
+                    "external_id": ext,
+                    "guid": _str(row.get("guid")) or None,
+                    "name": name,
+                    "allocate_revenue": bool(row.get("allocate_revenue", True)),
+                    "allocate_non_revenue": bool(row.get("allocate_non_revenue", False)),
+                    "company_external_id": ctx.company_external_id,
+                    "raw_payload": _clean_raw(row.get("raw")),
+                },
+            )
+        )
+    upsert_docs_batch(fs_client, t.COST_CATEGORIES, items)
+    return len(rows)
+
+
+def _step_cost_centres(ctx: _SyncContext, fs_client: Any) -> int:
+    cat_map = _name_map(fs_client, t.COST_CATEGORIES)
+    rows = _fetch_optional(ctx.client, "fetch_cost_centres")
+    items: list[tuple[str, dict[str, Any]]] = []
+    for row in rows:
+        name = _str(row.get("name"))
+        if not name:
+            continue
+        ext = synthetic_external_id("cost_centre", [name], _str(row.get("guid")))
+        category = _str(row.get("category"))
+        items.append(
+            (
+                ext,
+                {
+                    "external_id": ext,
+                    "guid": _str(row.get("guid")) or None,
+                    "name": name,
+                    "parent_name": _str(row.get("parent_name")),
+                    "parent_external_id": None,
+                    "category": category,
+                    "cost_category_external_id": cat_map.get(category.strip().casefold()),
+                    "company_external_id": ctx.company_external_id,
+                    "raw_payload": _clean_raw(row.get("raw")),
+                },
+            )
+        )
+    upsert_docs_batch(fs_client, t.COST_CENTRES, items)
+    _resolve_parent_links(fs_client, t.COST_CENTRES, "parent_external_id")
+    return len(rows)
+
+
+def _step_currencies(ctx: _SyncContext, fs_client: Any) -> int:
+    rows = _fetch_optional(ctx.client, "fetch_currencies")
+    items: list[tuple[str, dict[str, Any]]] = []
+    for row in rows:
+        name = _str(row.get("name"))
+        if not name:
+            continue
+        ext = synthetic_external_id("currency", [name], _str(row.get("guid")))
+        items.append(
+            (
+                ext,
+                {
+                    "external_id": ext,
+                    "guid": _str(row.get("guid")) or None,
+                    "name": name,
+                    "symbol": _str(row.get("symbol")) or name,
+                    "formal_name": _str(row.get("formal_name")),
+                    "decimal_places": int(row.get("decimal_places", 2) or 2),
+                    "company_external_id": ctx.company_external_id,
+                    "raw_payload": _clean_raw(row.get("raw")),
+                },
+            )
+        )
+    upsert_docs_batch(fs_client, t.CURRENCIES, items)
+    return len(rows)
+
+
 def _build_voucher_entries(ctx: _SyncContext, voucher: dict[str, Any]) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for entry in voucher.get("ledger_entries") or []:
@@ -662,6 +910,9 @@ def _build_voucher_entries(ctx: _SyncContext, voucher: dict[str, Any]) -> list[d
                 "ledger_external_id": ctx.ledger_map.get(ledger_name.strip().casefold()),
                 **t.money_fields("amount", signed),
                 "is_deemed_positive": bool(entry.get("is_deemed_positive")),
+                "bill_allocations": list(entry.get("bill_allocations") or []),
+                "cost_centre_allocations": list(entry.get("cost_centre_allocations") or []),
+                "bank_allocations": list(entry.get("bank_allocations") or []),
                 "raw_payload": _clean_raw(entry),
             }
         )
@@ -689,12 +940,23 @@ def _build_voucher_inventory_entries(
                 "unit": _str(item.get("unit")),
                 **t.money_fields("rate", _money(item.get("rate"))),
                 **t.money_fields("amount", _money(item.get("amount"))),
+                "discount": float(item.get("discount") or 0.0),
+                "hsn_code": _str(item.get("hsn_code"), 20),
                 "batch_name": _str(first_batch.get("batch_name")),
                 "godown_name": _str(first_batch.get("godown_name")),
+                "batches": [b for b in batches if isinstance(b, dict)],
                 "raw_payload": _clean_raw(item),
             }
         )
     return inv_entries
+
+
+def _in_window(raw_date: Any, start: date, end: date) -> bool:
+    try:
+        day = parse_sync_date(_str(raw_date))
+    except ValueError:
+        return False
+    return day is not None and start <= day <= end
 
 
 def _step_vouchers(ctx: _SyncContext, fs_client: Any) -> int:
@@ -703,6 +965,12 @@ def _step_vouchers(ctx: _SyncContext, fs_client: Any) -> int:
     total = 0
     for chunk_from, chunk_to in monthly_chunks(ctx.start, ctx.end):
         rows = ctx.client.fetch_vouchers(_yyyymmdd(chunk_from), _yyyymmdd(chunk_to))
+        # Safety net: Tally may ignore the requested range; enforce it here.
+        rows = [
+            v
+            for v in rows
+            if _in_window(v.get("date"), max(chunk_from, ctx.start), min(chunk_to, ctx.end))
+        ]
         if not rows:
             continue
         voucher_items: list[tuple[str, dict[str, Any]]] = []
@@ -724,10 +992,18 @@ def _step_vouchers(ctx: _SyncContext, fs_client: Any) -> int:
                     {
                         "external_id": ext,
                         "guid": _str(voucher.get("guid")) or None,
+                        "master_id": _str(voucher.get("master_id")) or None,
+                        "alter_id": _str(voucher.get("alter_id")) or None,
                         "company_external_id": ctx.company_external_id,
                         "voucher_number": _str(voucher.get("voucher_number")),
                         "voucher_type": _str(voucher.get("voucher_type")),
                         "voucher_date": t.iso_date_str(voucher.get("date")),
+                        "effective_date": t.iso_date_str(voucher.get("effective_date")),
+                        "is_optional": bool(voucher.get("is_optional", False)),
+                        "is_postdated": bool(voucher.get("is_postdated", False)),
+                        "is_cancelled": bool(voucher.get("is_cancelled", False)),
+                        "is_invoice": bool(voucher.get("is_invoice", False)),
+                        "irn": _str(voucher.get("irn")),
                         "party_ledger_name": _str(party.get("ledger_name")),
                         "party_name": _str(party.get("name")),
                         "party_state": _str(party.get("state")),
@@ -810,17 +1086,17 @@ def _derive_trial_balance(ctx: _SyncContext, fs_client: Any) -> int:
     start_iso = ctx.start.isoformat()
     end_iso = ctx.end.isoformat()
 
-    # Delete existing lines for this exact period (single-field Firestore filter
-    # + Python check on period_to avoids needing a composite index).
-    to_delete = [
-        snap.reference
+    # Existing lines for this exact period (single-field Firestore filter +
+    # Python check on period_to avoids a composite index). They are upserted
+    # in place (unchanged lines cost no write) and only stale ones are deleted.
+    existing_lines = {
+        snap.id: snap.reference
         for snap in fs_client.collection(t.TRIAL_BALANCE_LINES)
         .where(filter=FieldFilter("period_from", "==", start_iso))
         .stream()
         if (snap.to_dict() or {}).get("period_to") == end_iso
-    ]
-    if to_delete:
-        delete_docs_batch(fs_client, to_delete)
+    }
+    g.charge("reads", len(existing_lines))
 
     # Accumulate voucher movements inside the sync window using integer paise.
     movements: dict[str, dict[str, Any]] = {}
@@ -936,6 +1212,10 @@ def _derive_trial_balance(ctx: _SyncContext, fs_client: Any) -> int:
         items,
         doc_id_fn=lambda doc_id: doc_id,
     )
+    new_ids = {doc_id for doc_id, _ in items}
+    stale = [ref for doc_id, ref in existing_lines.items() if doc_id not in new_ids]
+    if stale:
+        delete_docs_batch(fs_client, stale)
     return len(items)
 
 
@@ -945,9 +1225,14 @@ _STEP_FUNCS: dict[str, Callable[[_SyncContext, Any], int]] = {
     "ledger_groups": _step_ledger_groups,
     "ledgers": _step_ledgers,
     "stock_groups": _step_stock_groups,
+    "stock_categories": _step_stock_categories,
     "units": _step_units,
     "stock_items": _step_stock_items,
     "godowns": _step_godowns,
+    "voucher_types": _step_voucher_types,
+    "cost_categories": _step_cost_categories,
+    "cost_centres": _step_cost_centres,
+    "currencies": _step_currencies,
     "vouchers": _step_vouchers,
     "trial_balance": _step_trial_balance,
 }
@@ -966,6 +1251,7 @@ def run_sync(
     client_factory: Callable[[dict], Any],
     from_date: str | date | None = None,
     to_date: str | date | None = None,
+    all_history: bool = False,
     meta_session_factory: Callable = default_session_scope,
 ) -> dict[str, Any]:
     """Execute one sync run end-to-end and record it in the meta store.
@@ -976,9 +1262,18 @@ def run_sync(
     ``app.tally.client.TallyClient``.
     """
     start, end = resolve_window(from_date, to_date)
+    _NAME_MAPS.clear()  # never trust maps cached by a previous run
     recorder = _RunRecorder(run_id, meta_session_factory)
     client = client_factory(tally_cfg)
-    ctx = _SyncContext(client, tally_cfg, start, end)
+    ctx = _SyncContext(
+        client,
+        tally_cfg,
+        start,
+        end,
+        all_history=all_history,
+        run_id=run_id,
+        meta_session_factory=meta_session_factory,
+    )
 
     with meta_session_factory() as session:
         row = session.get(SyncRunRecord, run_id)

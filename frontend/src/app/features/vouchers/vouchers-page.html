@@ -158,24 +158,24 @@
         </div>
 
         <div class="voucher-chips-row">
-          @if (tallyDataService.voucherTypes().length > 1) {
+          @if (tallyDataService.voucherTypes().length > 0) {
             <div class="date-preset-chips" aria-label="Filter by voucher type">
               <button
                 class="filter-pill"
-                [class.active]="filterVoucherType() === 'all'"
-                [attr.aria-pressed]="filterVoucherType() === 'all'"
+                [class.active]="filterVoucherTypes().length === 0"
+                [attr.aria-pressed]="filterVoucherTypes().length === 0"
                 type="button"
-                (click)="setVoucherTypeFilter('all')"
+                (click)="selectAllVoucherTypes()"
               >
                 All types
               </button>
               @for (vType of tallyDataService.voucherTypes(); track vType) {
                 <button
                   class="filter-pill"
-                  [class.active]="filterVoucherType() === vType"
-                  [attr.aria-pressed]="filterVoucherType() === vType"
+                  [class.active]="isVoucherTypeSelected(vType)"
+                  [attr.aria-pressed]="isVoucherTypeSelected(vType)"
                   type="button"
-                  (click)="setVoucherTypeFilter(vType)"
+                  (click)="toggleVoucherTypeFilter(vType)"
                 >
                   {{ vType }}
                 </button>
@@ -486,48 +486,14 @@
           </tbody>
         </table>
       </div>
-      @if (filteredVouchers().length > 0) {
-        <footer class="table-footer">
-          <span>
-            Showing <strong>{{ (currentPage() - 1) * pageSize() + 1 }}</strong
-            >–<strong>{{
-              currentPage() * pageSize() > filteredVouchers().length
-                ? filteredVouchers().length
-                : currentPage() * pageSize()
-            }}</strong>
-            of <strong>{{ filteredVouchers().length }}</strong> vouchers
-          </span>
-          <div class="pagination-controls">
-            <label>
-              Rows
-              <select [ngModel]="pageSize()" (ngModelChange)="setPageSize(+$event)">
-                <option [ngValue]="15">15</option>
-                <option [ngValue]="25">25</option>
-                <option [ngValue]="50">50</option>
-                <option [ngValue]="100">100</option>
-                <option [ngValue]="200">200</option>
-              </select>
-            </label>
-            <button
-              class="button button-small button-quiet"
-              type="button"
-              (click)="prevPage()"
-              [disabled]="currentPage() <= 1"
-            >
-              <span class="material-symbols-outlined" aria-hidden="true">chevron_left</span>Previous
-            </button>
-            <span class="page-count">{{ currentPage() }} / {{ totalPages() }}</span>
-            <button
-              class="button button-small button-quiet"
-              type="button"
-              (click)="nextPage()"
-              [disabled]="currentPage() >= totalPages()"
-            >
-              Next<span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
-            </button>
-          </div>
-        </footer>
-      }
+      <app-table-pagination
+        [totalItems]="filteredVouchers().length"
+        [(page)]="currentPage"
+        [(pageSize)]="pageSize"
+        [pageSizeOptions]="[15, 25, 50, 100, 200]"
+        [hideWhenSinglePage]="false"
+        itemLabel="vouchers"
+      />
     </section>
 
     <app-voucher-detail-drawer

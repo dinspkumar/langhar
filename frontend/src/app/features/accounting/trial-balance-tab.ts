@@ -1,13 +1,14 @@
-import { CommonModule } from '@angular/common';
+import { DecimalPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TrialBalanceLine, TrialBalancePeriod } from '../../core/models/tally-data.model';
 import { formatSignedBalance } from '../../core/utils/voucher-utils';
+import { TablePagination } from '../../shared/components/table-pagination/table-pagination';
 
 @Component({
   selector: 'app-trial-balance-tab',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [DecimalPipe, FormsModule, TablePagination],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="panel" aria-labelledby="tb-title">
@@ -85,38 +86,12 @@ import { formatSignedBalance } from '../../core/utils/voucher-utils';
           }
         </table>
       </div>
-      @if (filteredLines().length > pageSize()) {
-        <footer class="table-footer">
-          <span>
-            Showing <strong>{{ (safePage() - 1) * pageSize() + 1 }}</strong
-            >–<strong>{{
-              safePage() * pageSize() > filteredLines().length
-                ? filteredLines().length
-                : safePage() * pageSize()
-            }}</strong>
-            of <strong>{{ filteredLines().length }}</strong> lines
-          </span>
-          <div class="pagination-controls">
-            <button
-              class="button button-small button-quiet"
-              type="button"
-              (click)="page.set(safePage() - 1)"
-              [disabled]="safePage() <= 1"
-            >
-              <span class="material-symbols-outlined" aria-hidden="true">chevron_left</span>Previous
-            </button>
-            <span class="page-count">{{ safePage() }} / {{ totalPages() }}</span>
-            <button
-              class="button button-small button-quiet"
-              type="button"
-              (click)="page.set(safePage() + 1)"
-              [disabled]="safePage() >= totalPages()"
-            >
-              Next<span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
-            </button>
-          </div>
-        </footer>
-      }
+      <app-table-pagination
+        [totalItems]="filteredLines().length"
+        [(page)]="page"
+        [(pageSize)]="pageSize"
+        itemLabel="lines"
+      />
     </section>
   `,
   styles: `

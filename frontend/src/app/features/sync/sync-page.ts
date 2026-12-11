@@ -49,6 +49,7 @@ export class SyncPage {
 
   readonly fromDate = signal(financialYearStartISO());
   readonly toDate = signal(toISODate(new Date()));
+  readonly allHistory = signal(false);
   readonly currentRun = signal<SyncRun | null>(null);
   readonly starting = signal(false);
   readonly loadingLastRun = signal(true);
@@ -117,9 +118,16 @@ export class SyncPage {
     handleTablistKeydown(event, TABS, this.activeTab(), (tab) => this.setTab(tab));
   }
 
-  applyWindowPreset(preset: 'fy' | 'month' | 'last30'): void {
+  applyWindowPreset(preset: 'fy' | 'month' | 'last30' | 'all'): void {
     const today = new Date();
     const end = toISODate(today);
+    if (preset === 'all') {
+      this.allHistory.set(true);
+      this.fromDate.set('');
+      this.toDate.set(end);
+      return;
+    }
+    this.allHistory.set(false);
     if (preset === 'fy') {
       this.fromDate.set(financialYearStartISO(today));
     } else if (preset === 'month') {
@@ -132,14 +140,20 @@ export class SyncPage {
     this.toDate.set(end);
   }
 
+  onFromDateChange(value: string): void {
+    this.allHistory.set(false);
+    this.fromDate.set(value);
+  }
+
   start(): void {
     if (!this.canStart()) return;
     this.generalError.set(null);
     this.starting.set(true);
     this.syncService
       .start({
-        from_date: this.fromDate() || null,
+        from_date: this.allHistory() ? null : this.fromDate() || null,
         to_date: this.toDate() || null,
+        all_history: this.allHistory(),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

@@ -132,7 +132,8 @@ class FakeFirestoreClient:
             self._collections[name] = col
         return col
 
-    def get_all(self, references: list[FakeDocRef]):
+    def get_all(self, references: list[FakeDocRef], field_paths=None):
+        _ = field_paths
         for ref in references:
             yield ref.get()
 

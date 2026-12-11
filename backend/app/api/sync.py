@@ -136,6 +136,7 @@ def start_run(
             client_factory=lambda cfg: _build_tally_client(cfg),
             from_date=payload.from_date,
             to_date=payload.to_date,
+            all_history=payload.all_history,
             meta_session_factory=session_scope,
         )
 

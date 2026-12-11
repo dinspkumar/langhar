@@ -1,9 +1,8 @@
 """Invoice PDF generation with ReportLab."""
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
-from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import (
     KeepTogether,
@@ -27,46 +26,24 @@ from app.documents.common import (
     build_company_header,
     build_continuation_header,
     build_party_info_table,
+    build_sale_meta_rows,
+    build_signature_block,
     font_name,
-    format_date,
-    format_item_qty,
     format_item_qty_with_unit,
+    format_total_qty_display,
     indian_amount_in_words,
     indian_format,
+    is_taxable_rice_sale,
     p_esc,
     render_document,
 )
 
-_VEHICLE_PLACEHOLDERS = {"N/A", "NA", "-", "\u2014", "NIL", "NONE", "NULL"}
-
-
-def clean_vehicle_number(raw: Any) -> str:
-    text = str(raw).strip() if raw is not None else ""
-    if not text or text.upper() in _VEHICLE_PLACEHOLDERS:
-        return ""
-    return text
-
 
 def _invoice_doc_title(sale: Dict[str, Any]) -> str:
     gst = sale.get("totalGst")
-    is_taxable = (sale.get("voucherType") or "").strip().upper() == "RICE SALES TAXABLE"
-    if (gst is not None and float(gst) > 0) or is_taxable:
+    if (gst is not None and float(gst) > 0) or is_taxable_rice_sale(sale):
         return "TAX INVOICE"
     return "INVOICE"
-
-
-def _invoice_meta_rows(sale: Dict[str, Any]) -> List[Tuple[str, str]]:
-    rows: List[Tuple[str, str]] = [
-        ("DATE", format_date(sale.get("dateISO", ""))),
-    ]
-    if sale.get("invoiceNumber"):
-        rows.append(("INVOICE NO.", str(sale["invoiceNumber"])))
-    if sale.get("reference"):
-        rows.append(("DELIVERY NOTE", str(sale["reference"])))
-    truck_number = clean_vehicle_number(sale.get("truckNumber"))
-    if truck_number:
-        rows.append(("VEHICLE NO.", truck_number))
-    return rows
 
 
 def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, styles: dict):
@@ -74,7 +51,7 @@ def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, s
     info_table = build_party_info_table(
         "BILL TO",
         sale,
-        _invoice_meta_rows(sale),
+        build_sale_meta_rows(sale, "DATE"),
         density,
         styles,
     )
@@ -83,24 +60,15 @@ def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, s
 
     header = ["#", "ITEM", "QTY", "RATE", "AMOUNT"]
     col_num = 22
-    col_qty = 58
-    col_rate = 62
-    col_amt = 74
+    col_qty = 56
+    col_rate = 66
+    col_amt = 78
     col_item = round(CONTENT_WIDTH - (col_num + col_qty + col_rate + col_amt), 2)
     widths = [col_num, col_item, col_qty, col_rate, col_amt]
 
+    items = sale.get("items", [])
     rows: List[List[Any]] = [header]
-    total_qty = 0.0
-    units_seen: set[str] = set()
-    for i, item in enumerate(sale.get("items", [])):
-        qstr = format_item_qty(item)
-        try:
-            total_qty += float(qstr)
-        except (TypeError, ValueError):
-            pass
-        unit = (item.get("unit") or "").strip()
-        if unit:
-            units_seen.add(unit)
+    for i, item in enumerate(items):
         rows.append(
             [
                 str(i + 1),
@@ -112,7 +80,7 @@ def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, s
         )
 
     items_table = Table(rows, colWidths=widths, repeatRows=1)
-    pad = 4 if density["compact"] else 6
+    pad = 6
     style_cmds = [
         ("FONTNAME", (0, 0), (-1, -1), font_name(False)),
         ("FONTSIZE", (0, 0), (-1, -1), density["item_font_size"]),
@@ -152,8 +120,8 @@ def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, s
         total_rows.append(["GST", f"\u20b9 {indian_format(total_gst)}"])
     total_rows.append(["TOTAL", f"\u20b9 {indian_format(grand_total)}"])
 
-    label_col = 72
-    amt_col = 92
+    label_col = 68
+    amt_col = 98
     totals_w = label_col + amt_col
     totals_table = Table(total_rows, colWidths=[label_col, amt_col])
     last = len(total_rows) - 1
@@ -182,10 +150,8 @@ def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, s
     # Left side of summary card: Total Qty (when present) + Amount in Words
     left_summary_w = round(CONTENT_WIDTH - totals_w, 2)
     left_blocks: List[Any] = []
-    if total_qty > 0:
-        tq_display = str(int(total_qty)) if total_qty.is_integer() else str(round(total_qty, 3))
-        if len(units_seen) == 1:
-            tq_display = f"{tq_display} {next(iter(units_seen))}"
+    tq_display = format_total_qty_display(items)
+    if tq_display:
         qty_label_style = ParagraphStyle(
             "invQtyLabel",
             fontName=font_name(True),
@@ -250,72 +216,26 @@ def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, s
     )
 
     company_upper = (profile.get("company_name") or "").strip().upper()
-    sig_for_style = ParagraphStyle(
-        "invSigFor",
-        fontName=font_name(True),
-        fontSize=6.8,
-        textColor=INK,
-        leading=8.5,
-        alignment=TA_CENTER,
+    sig_table = build_signature_block(
+        "Receiver's Signature",
+        "Authorised Signatory",
+        right_top=f"For {company_upper}" if company_upper else "",
+        right_top_bold=True,
     )
-    sig_label_style = ParagraphStyle(
-        "invSigLabel",
-        fontName=font_name(False),
-        fontSize=7,
-        textColor=INK_MUTED,
-        leading=9,
-        alignment=TA_CENTER,
-    )
-    sig_note_style = ParagraphStyle(
-        "invSigNote",
+    eoe_style = ParagraphStyle(
+        "invEoeNote",
         fontName=font_name(False),
         fontSize=6.5,
         textColor=TEXT_MUTED,
         leading=8.5,
-        alignment=TA_CENTER,
     )
-    sig_col_w = 148
-    gap_w = round(CONTENT_WIDTH - sig_col_w * 2, 2)
-    sig_table = Table(
-        [
-            [
-                Paragraph("E. &amp; O.E.", sig_note_style),
-                "",
-                p_esc(f"For {company_upper}", sig_for_style) if company_upper else "",
-            ],
-            ["", "", ""],
-            [
-                Paragraph("Receiver's Signature", sig_label_style),
-                "",
-                Paragraph("Authorised Signatory", sig_label_style),
-            ],
-        ],
-        colWidths=[sig_col_w, gap_w, sig_col_w],
-        rowHeights=[None, 18, None],
-    )
-    sig_table.setStyle(
-        TableStyle(
-            [
-                ("VALIGN", (0, 0), (-1, 0), "TOP"),
-                ("VALIGN", (0, 2), (-1, 2), "TOP"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                ("LINEABOVE", (0, 2), (0, 2), 0.65, BORDER_DARK),
-                ("LINEABOVE", (2, 2), (2, 2), 0.65, BORDER_DARK),
-                ("TOPPADDING", (0, 2), (0, 2), 3.5),
-                ("TOPPADDING", (2, 2), (2, 2), 3.5),
-            ]
-        )
-    )
+    eoe_note = Paragraph("E. &amp; O.E.", eoe_style)
 
-    story.append(KeepTogether([summary_table, Spacer(1, 12), sig_table]))
+    story.append(KeepTogether([summary_table, Spacer(1, 4), eoe_note, Spacer(1, 10), sig_table]))
     return story
 
 
 def build_invoice_pdf(sale: Dict[str, Any], profile: Dict[str, Any]) -> bytes:
-    holder: Dict[str, int] = {"total": 0}
     doc_title = _invoice_doc_title(sale)
     voucher_no = (sale.get("invoiceNumber") or sale.get("voucherNumber") or "").strip()
     pdf_title = f"{voucher_no} \u2014 {doc_title}" if voucher_no else doc_title
@@ -323,7 +243,6 @@ def build_invoice_pdf(sale: Dict[str, Any], profile: Dict[str, Any]) -> bytes:
         lambda density, styles: _build_story(sale, profile, density, styles),
         lambda density, styles: build_company_header(profile, density, styles, doc_title),
         INVOICE_FOOTER_TEXT,
-        holder,
         build_cont_header=lambda _density, styles: build_continuation_header(
             profile, styles, doc_title
         ),

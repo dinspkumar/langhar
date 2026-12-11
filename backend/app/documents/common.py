@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from xml.sax.saxutils import escape
@@ -14,6 +15,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import (
     BaseDocTemplate,
     Flowable,
@@ -62,8 +64,21 @@ def font_dir() -> Path:
 
 
 def logo_path() -> Optional[Path]:
-    path = asset_dir() / "pdf-logo.png"
-    return path if path.exists() else None
+    for name in ("langhar-logo.jpg", "pdf-logo.png"):
+        path = asset_dir() / name
+        if path.exists():
+            return path
+    return None
+
+
+@lru_cache(maxsize=4)
+def _logo_reader(path_str: str) -> ImageReader:
+    return ImageReader(path_str)
+
+
+@lru_cache(maxsize=4)
+def _logo_dimensions(path_str: str) -> Tuple[int, int]:
+    return _logo_reader(path_str).getSize()
 
 
 # ---------- Fonts ----------
@@ -127,7 +142,6 @@ SURFACE_SUBTLE = colors.HexColor("#F8FAFC")
 PAGE_SIZE = A5
 A5_PAGE_WIDTH = A5[0]  # ~419.53 pt
 SIDE_MARGIN = 14
-CONTENT_TOP_MARGIN = 82  # Fallback minimum; render_document measures header dynamically
 PINNING_SPACE = 16
 BOTTOM_MARGIN = 26
 CONTENT_WIDTH = A5_PAGE_WIDTH - SIDE_MARGIN * 2
@@ -138,13 +152,62 @@ PDF_DENSITY: Dict[str, Any] = {
     "table_padding": 4.5,
     "header_padding": 5,
     "logo_size": 54,
-    "compact": False,
-    "ultra_compact": False,
 }
 
 
 def pdf_density() -> Dict[str, Any]:
     return dict(PDF_DENSITY)
+
+
+_VEHICLE_PLACEHOLDERS = {"N/A", "NA", "-", "\u2014", "NIL", "NONE", "NULL"}
+
+
+def clean_vehicle_number(raw: Any) -> str:
+    text = str(raw).strip() if raw is not None else ""
+    if not text or text.upper() in _VEHICLE_PLACEHOLDERS:
+        return ""
+    return text
+
+
+def is_taxable_rice_sale(sale: Dict[str, Any]) -> bool:
+    return (sale.get("voucherType") or "").strip().upper() == "RICE SALES TAXABLE"
+
+
+def build_sale_meta_rows(sale: Dict[str, Any], date_label: str) -> List[Tuple[str, str]]:
+    """Build the standard key/value metadata rows for invoice and delivery note cards."""
+    rows: List[Tuple[str, str]] = [
+        (date_label, format_date(sale.get("dateISO", ""))),
+    ]
+    if sale.get("invoiceNumber"):
+        rows.append(("INVOICE NO.", str(sale["invoiceNumber"])))
+    if sale.get("reference"):
+        rows.append(("DELIVERY NOTE", str(sale["reference"])))
+    truck_number = clean_vehicle_number(sale.get("truckNumber"))
+    if truck_number:
+        rows.append(("VEHICLE NO.", truck_number))
+    return rows
+
+
+def format_total_qty_display(items: Sequence[Dict[str, Any]]) -> str:
+    """Sum item quantities and format with a shared unit when all items share one."""
+    total_qty = 0.0
+    units_seen: set[str] = set()
+    for item in items:
+        qstr = format_item_qty(item)
+        try:
+            total_qty += float(qstr)
+        except (TypeError, ValueError):
+            pass
+        unit = (item.get("unit") or "").strip()
+        if unit:
+            units_seen.add(unit)
+    if total_qty <= 0:
+        return ""
+    tq_display = str(int(total_qty)) if total_qty.is_integer() else str(round(total_qty, 3))
+    if len(units_seen) == 1:
+        unit_label = format_unit_for_qty(next(iter(units_seen)), total_qty)
+        tq_display = f"{tq_display} {unit_label}"
+    return tq_display
 
 
 # ---------- Number formatting ----------
@@ -281,12 +344,44 @@ def format_item_qty(item: Dict[str, Any]) -> str:
     return ""
 
 
+_COUNTABLE_UNITS: Dict[str, Tuple[str, str]] = {
+    "BAG": ("BAG", "BAGS"),
+    "BAGS": ("BAG", "BAGS"),
+    "TIN": ("TIN", "TINS"),
+    "TINS": ("TIN", "TINS"),
+    "BOX": ("BOX", "BOXES"),
+    "BOXES": ("BOX", "BOXES"),
+    "SACK": ("SACK", "SACKS"),
+    "SACKS": ("SACK", "SACKS"),
+}
+
+
+def format_unit_for_qty(unit: str, qty: Any) -> str:
+    """Return singular or plural unit form for countable units based on quantity."""
+    clean = unit.strip()
+    if not clean:
+        return ""
+    forms = _COUNTABLE_UNITS.get(clean.upper())
+    if forms is None:
+        return clean
+    try:
+        num = float(qty)
+    except (TypeError, ValueError):
+        return clean
+    chosen = forms[0] if abs(num - 1.0) < 1e-9 else forms[1]
+    if clean.islower():
+        return chosen.lower()
+    if clean.istitle():
+        return chosen.title()
+    return chosen
+
+
 def format_item_qty_with_unit(item: Dict[str, Any]) -> str:
     """Format item quantity with its unit suffix when available."""
     qty_str = format_item_qty(item)
     if not qty_str:
         return ""
-    unit = (item.get("unit") or "").strip()
+    unit = format_unit_for_qty(item.get("unit") or "", qty_str)
     if unit:
         return f"{qty_str} {unit}"
     return qty_str
@@ -299,81 +394,122 @@ def p_esc(text: Any, style: ParagraphStyle) -> Paragraph:
 
 # ---------- Paragraph styles ----------
 def make_styles(density: dict) -> dict[str, ParagraphStyle]:
-    u = density["ultra_compact"]
-    c = density["compact"]
-
-    def fs(ultra: float, compact: float, normal: float) -> float:
-        return ultra if u else (compact if c else normal)
-
+    company_sub = ParagraphStyle(
+        "companySub",
+        fontName=font_name(False),
+        fontSize=6.8,
+        textColor=INK_MUTED,
+        leading=9,
+    )
+    company_tagline = ParagraphStyle(
+        "companyTagline",
+        fontName=font_name(False),
+        fontSize=7.5,
+        textColor=TEXT_MUTED,
+        leading=9.5,
+    )
+    doc_title = ParagraphStyle(
+        "docTitle",
+        fontName=font_name(True),
+        fontSize=8.5,
+        textColor=BORDER_DARK,
+        leading=11,
+        alignment=TA_RIGHT,
+        characterSpacing=0.6,
+    )
     return {
         "companyName": ParagraphStyle(
             "companyName",
             fontName=font_name(True),
-            fontSize=fs(9, 11.5, 13.5),
+            fontSize=13.5,
             textColor=INK,
-            leading=fs(10.5, 13.5, 16),
+            leading=16,
         ),
-        "companyTagline": ParagraphStyle(
-            "companyTagline",
-            fontName=font_name(False),
-            fontSize=fs(5, 6.5, 7.5),
-            textColor=TEXT_MUTED,
-            leading=fs(6, 8, 9.5),
-        ),
-        "companySub": ParagraphStyle(
-            "companySub",
-            fontName=font_name(False),
-            fontSize=fs(5, 6.2, 6.8),
-            textColor=INK_MUTED,
-            leading=fs(6, 7.8, 9),
-        ),
-        "docTitle": ParagraphStyle(
-            "docTitle",
+        "companyTagline": company_tagline,
+        "companySub": company_sub,
+        "brandTagline": ParagraphStyle(
+            "brandTagline",
+            parent=company_tagline,
             fontName=font_name(True),
-            fontSize=fs(6.5, 7.5, 8.5),
-            textColor=BORDER_DARK,
-            leading=fs(8, 9.5, 11),
-            alignment=TA_RIGHT,
+            fontSize=7.2,
+            textColor=INK,
+            leading=9,
+            alignment=TA_CENTER,
+            characterSpacing=0.5,
+        ),
+        "brandBanner": ParagraphStyle(
+            "brandBanner",
+            fontName=font_name(True),
+            fontSize=9.2,
+            textColor=INK,
+            leading=11.5,
+            alignment=TA_CENTER,
             characterSpacing=0.6,
+        ),
+        "companyAddressCentered": ParagraphStyle(
+            "companyAddressCentered",
+            parent=company_sub,
+            fontName=font_name(False),
+            fontSize=7.2,
+            textColor=INK,
+            leading=9.5,
+            alignment=TA_CENTER,
+        ),
+        "companySubCentered": ParagraphStyle(
+            "companySubCentered",
+            parent=company_sub,
+            fontSize=6.9,
+            textColor=INK_MUTED,
+            leading=9.2,
+            alignment=TA_CENTER,
+        ),
+        "docTitle": doc_title,
+        "docTitleBar": ParagraphStyle(
+            "docTitleBar",
+            parent=doc_title,
+            fontSize=8.5,
+            leading=10.5,
+            characterSpacing=1.0,
+            alignment=TA_CENTER,
         ),
         "sectionLabel": ParagraphStyle(
             "sectionLabel",
             fontName=font_name(True),
-            fontSize=fs(5, 6, 6.5),
+            fontSize=6.5,
             textColor=TEXT_MUTED,
-            leading=fs(6, 7.5, 8.5),
+            leading=8.5,
             characterSpacing=0.8,
             spaceAfter=2,
         ),
         "infoValueBold": ParagraphStyle(
             "infoValueBold",
             fontName=font_name(True),
-            fontSize=fs(6, 7.5, 9),
+            fontSize=9,
             textColor=INK,
-            leading=fs(7.5, 9.5, 11.5),
+            leading=11.5,
             spaceAfter=1.5,
         ),
         "infoSmall": ParagraphStyle(
             "infoSmall",
             fontName=font_name(False),
-            fontSize=fs(5, 6.5, 7.5),
+            fontSize=7.5,
             textColor=INK_MUTED,
-            leading=fs(6.5, 8.5, 10),
+            leading=10,
         ),
         "metaLabel": ParagraphStyle(
             "metaLabel",
             fontName=font_name(True),
-            fontSize=fs(5, 6, 6.5),
+            fontSize=6.5,
             textColor=TEXT_MUTED,
-            leading=fs(6.5, 8, 9),
+            leading=9,
             characterSpacing=0.5,
         ),
         "metaValue": ParagraphStyle(
             "metaValue",
             fontName=mono_font_name(True),
-            fontSize=fs(5.5, 7, 8),
+            fontSize=8,
             textColor=INK,
-            leading=fs(7, 8.5, 10),
+            leading=10,
             alignment=TA_RIGHT,
         ),
         "itemCell": ParagraphStyle(
@@ -457,6 +593,74 @@ def _format_kv_line(items: Sequence[Tuple[str, Any]], style: ParagraphStyle) -> 
     return Paragraph(markup, style)
 
 
+def _build_company_info_strip(
+    profile: Dict[str, Any],
+    styles: dict[str, ParagraphStyle],
+) -> Optional[Table]:
+    """Build the full-width address, tax, and contact strip beneath the brand lockup."""
+    info_rows: List[List[Any]] = []
+    formatted_address = _format_header_address(profile.get("address"))
+    if formatted_address:
+        info_rows.append([p_esc(formatted_address, styles["companyAddressCentered"])])
+
+    tax_items = [
+        (label, profile[key])
+        for key, label in (("gstin", "GSTIN"), ("pan", "PAN"), ("state", "State"))
+        if profile.get(key)
+    ]
+    contact_items = [
+        (label, profile[key])
+        for key, label in (("phone", "Cell"), ("email", "Email"))
+        if profile.get(key)
+    ]
+
+    combined_items = tax_items + contact_items
+    if combined_items:
+        if len(combined_items) <= 3:
+            info_rows.append([_format_kv_line(combined_items, styles["companySubCentered"])])
+        else:
+            if tax_items:
+                info_rows.append([_format_kv_line(tax_items, styles["companySubCentered"])])
+            if contact_items:
+                info_rows.append([_format_kv_line(contact_items, styles["companySubCentered"])])
+
+    if not info_rows:
+        return None
+    info_strip = Table(info_rows, colWidths=[CONTENT_WIDTH])
+    info_strip.setStyle(
+        TableStyle(
+            [
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 1),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 3.5),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]
+        )
+    )
+    return info_strip
+
+
+def _build_doc_title_bar(doc_title: str, styles: dict[str, ParagraphStyle]) -> Table:
+    title_bar = Table([[p_esc(doc_title, styles["docTitleBar"])]], colWidths=[CONTENT_WIDTH])
+    title_bar.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (0, 0), TABLE_HEADER),
+                ("LINEABOVE", (0, 0), (0, 0), 0.5, BORDER),
+                ("LINEBELOW", (0, 0), (0, 0), 0.75, BORDER_DARK),
+                ("TOPPADDING", (0, 0), (0, 0), 3.5),
+                ("BOTTOMPADDING", (0, 0), (0, 0), 3.5),
+                ("LEFTPADDING", (0, 0), (0, 0), 0),
+                ("RIGHTPADDING", (0, 0), (0, 0), 0),
+                ("VALIGN", (0, 0), (0, 0), "MIDDLE"),
+            ]
+        )
+    )
+    return title_bar
+
+
 def build_company_header(
     profile: Dict[str, Any],
     density: dict,
@@ -469,7 +673,7 @@ def build_company_header(
     has_logo = lp is not None
 
     if has_logo:
-        img_w, img_h = ImageReader(str(lp)).getSize()
+        img_w, img_h = _logo_dimensions(str(lp))
         logo_height = float(logo_size)
         logo_width = round(logo_height * (img_w / img_h), 2) if img_h else logo_height
         logo_col = logo_width + 12
@@ -480,50 +684,12 @@ def build_company_header(
         logo_col = 0.0
         mid_col = CONTENT_WIDTH
 
-    inner_mid_w = mid_col
     tagline_text = (profile.get("tagline") or "").strip() or DEFAULT_TRADE_TAGLINE
     company_upper = (profile.get("company_name") or "").strip().upper()
 
-    tagline_style = ParagraphStyle(
-        "brandTagline",
-        parent=styles["companyTagline"],
-        fontName=font_name(True),
-        fontSize=7.2,
-        textColor=INK,
-        leading=9,
-        alignment=TA_CENTER,
-        characterSpacing=0.5,
-    )
-    banner_style = ParagraphStyle(
-        "brandBanner",
-        fontName=font_name(True),
-        fontSize=9.2,
-        textColor=INK,
-        leading=11.5,
-        alignment=TA_CENTER,
-        characterSpacing=0.6,
-    )
-    address_style = ParagraphStyle(
-        "companyAddressCentered",
-        parent=styles["companySub"],
-        fontName=font_name(False),
-        fontSize=7.2,
-        textColor=INK,
-        leading=9.5,
-        alignment=TA_CENTER,
-    )
-    sub_center_style = ParagraphStyle(
-        "companySubCentered",
-        parent=styles["companySub"],
-        fontSize=6.9,
-        textColor=INK_MUTED,
-        leading=9.2,
-        alignment=TA_CENTER,
-    )
-
     banner_table = Table(
-        [[p_esc(company_upper, banner_style)]],
-        colWidths=[inner_mid_w],
+        [[p_esc(company_upper, styles["brandBanner"])]],
+        colWidths=[mid_col],
     )
     banner_table.setStyle(
         TableStyle(
@@ -542,7 +708,7 @@ def build_company_header(
     company_parts: List[Any] = [
         _FlankedTitleFlowable(
             BRAND_TITLE,
-            width=inner_mid_w,
+            width=mid_col,
             font_name_str=font_name(True),
             font_size=13.0,
             text_color=INK,
@@ -550,17 +716,14 @@ def build_company_header(
             line_count=5,
         ),
         Spacer(1, 1.5),
-        p_esc(tagline_text.upper(), tagline_style),
+        p_esc(tagline_text.upper(), styles["brandTagline"]),
         Spacer(1, 2),
         banner_table,
     ]
 
     if has_logo:
         logo_cell = Image(str(lp), width=logo_width, height=logo_height)
-        table = Table(
-            [[logo_cell, company_parts]],
-            colWidths=[logo_col, mid_col],
-        )
+        table = Table([[logo_cell, company_parts]], colWidths=[logo_col, mid_col])
         cmds = [
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("ALIGN", (0, 0), (0, 0), "LEFT"),
@@ -571,10 +734,7 @@ def build_company_header(
             ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
         ]
     else:
-        table = Table(
-            [[company_parts]],
-            colWidths=[mid_col],
-        )
+        table = Table([[company_parts]], colWidths=[mid_col])
         cmds = [
             ("VALIGN", (0, 0), (0, 0), "MIDDLE"),
             ("LEFTPADDING", (0, 0), (-1, -1), 0),
@@ -585,84 +745,18 @@ def build_company_header(
 
     table.setStyle(TableStyle(cmds))
 
-    info_rows: List[List[Any]] = []
-    formatted_address = _format_header_address(profile.get("address"))
-    if formatted_address:
-        info_rows.append([p_esc(formatted_address, address_style)])
-
-    tax_items: List[Tuple[str, Any]] = []
-    if profile.get("gstin"):
-        tax_items.append(("GSTIN", profile["gstin"]))
-    if profile.get("pan"):
-        tax_items.append(("PAN", profile["pan"]))
-    if profile.get("state"):
-        tax_items.append(("State", profile["state"]))
-
-    contact_items: List[Tuple[str, Any]] = []
-    if profile.get("phone"):
-        contact_items.append(("Cell", profile["phone"]))
-    if profile.get("email"):
-        contact_items.append(("Email", profile["email"]))
-
-    combined_items = tax_items + contact_items
-    if combined_items:
-        if len(combined_items) <= 3:
-            info_rows.append([_format_kv_line(combined_items, sub_center_style)])
-        else:
-            if tax_items:
-                info_rows.append([_format_kv_line(tax_items, sub_center_style)])
-            if contact_items:
-                info_rows.append([_format_kv_line(contact_items, sub_center_style)])
-
     flowables: List[Any] = [table]
-    if info_rows:
-        info_strip = Table(info_rows, colWidths=[CONTENT_WIDTH])
-        info_strip.setStyle(
-            TableStyle(
-                [
-                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                    ("TOPPADDING", (0, 0), (-1, -1), 1),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-                    ("BOTTOMPADDING", (0, -1), (-1, -1), 3.5),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ]
-            )
-        )
+    info_strip = _build_company_info_strip(profile, styles)
+    if info_strip is not None:
         flowables.append(info_strip)
 
-    line = HRFlowable(
-        width=CONTENT_WIDTH, thickness=1.2, color=BORDER_DARK, spaceBefore=0, spaceAfter=4
+    flowables.append(
+        HRFlowable(
+            width=CONTENT_WIDTH, thickness=1.2, color=BORDER_DARK, spaceBefore=0, spaceAfter=4
+        )
     )
-    flowables.append(line)
     if doc_title:
-        title_style = ParagraphStyle(
-            "docTitleBar",
-            parent=styles["docTitle"],
-            fontSize=8.5,
-            leading=10.5,
-            characterSpacing=1.0,
-            alignment=TA_CENTER,
-        )
-        title_bar = Table(
-            [[p_esc(doc_title, title_style)]],
-            colWidths=[CONTENT_WIDTH],
-        )
-        title_bar.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (0, 0), TABLE_HEADER),
-                    ("LINEABOVE", (0, 0), (0, 0), 0.5, BORDER),
-                    ("LINEBELOW", (0, 0), (0, 0), 0.75, BORDER_DARK),
-                    ("TOPPADDING", (0, 0), (0, 0), 3.5),
-                    ("BOTTOMPADDING", (0, 0), (0, 0), 3.5),
-                    ("LEFTPADDING", (0, 0), (0, 0), 0),
-                    ("RIGHTPADDING", (0, 0), (0, 0), 0),
-                    ("VALIGN", (0, 0), (0, 0), "MIDDLE"),
-                ]
-            )
-        )
-        flowables.append(title_bar)
+        flowables.append(_build_doc_title_bar(doc_title, styles))
         flowables.append(Spacer(1, 5))
     return flowables
 
@@ -775,6 +869,105 @@ def build_party_info_table(
     return info_table
 
 
+def build_signature_block(
+    left_label: str,
+    right_label: str,
+    *,
+    left_top: str = "",
+    right_top: str = "",
+    left_top_bold: bool = False,
+    right_top_bold: bool = False,
+    sig_height: float = 30.0,
+) -> Table:
+    """Build a framed two-box signature block aligned to CONTENT_WIDTH."""
+    gap_w = 16.0
+    box_w = round((CONTENT_WIDTH - gap_w) / 2.0, 2)
+    inner_w = box_w - 24.0  # 12pt left/right padding inside each box
+
+    top_bold_style = ParagraphStyle(
+        "sigTopBold",
+        fontName=font_name(True),
+        fontSize=7.0,
+        textColor=INK,
+        leading=9.0,
+        alignment=TA_CENTER,
+    )
+    top_note_style = ParagraphStyle(
+        "sigTopNote",
+        fontName=font_name(False),
+        fontSize=6.5,
+        textColor=TEXT_MUTED,
+        leading=8.5,
+        alignment=TA_CENTER,
+    )
+    label_style = ParagraphStyle(
+        "sigBoxLabel",
+        fontName=font_name(False),
+        fontSize=7.0,
+        textColor=INK_MUTED,
+        leading=9.0,
+        alignment=TA_CENTER,
+    )
+
+    def _make_box(top_text: str, top_bold: bool, label_text: str) -> Table:
+        top_cell: Any = ""
+        if top_text:
+            top_cell = p_esc(top_text, top_bold_style if top_bold else top_note_style)
+        box = Table(
+            [
+                [top_cell],
+                [""],
+                [p_esc(label_text, label_style)],
+            ],
+            colWidths=[inner_w],
+            rowHeights=[None, sig_height, None],
+        )
+        box.setStyle(
+            TableStyle(
+                [
+                    ("VALIGN", (0, 0), (0, 0), "BOTTOM"),
+                    ("VALIGN", (0, 2), (0, 2), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                    ("LINEABOVE", (0, 2), (0, 2), 0.65, BORDER_DARK),
+                    ("TOPPADDING", (0, 2), (0, 2), 3.5),
+                ]
+            )
+        )
+        return box
+
+    outer = Table(
+        [
+            [
+                _make_box(left_top, left_top_bold, left_label),
+                "",
+                _make_box(right_top, right_top_bold, right_label),
+            ]
+        ],
+        colWidths=[box_w, gap_w, box_w],
+    )
+    outer.setStyle(
+        TableStyle(
+            [
+                ("BOX", (0, 0), (0, 0), 0.6, BORDER),
+                ("BOX", (2, 0), (2, 0), 0.6, BORDER),
+                ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+                ("LEFTPADDING", (0, 0), (0, 0), 12),
+                ("RIGHTPADDING", (0, 0), (0, 0), 12),
+                ("LEFTPADDING", (2, 0), (2, 0), 12),
+                ("RIGHTPADDING", (2, 0), (2, 0), 12),
+                ("LEFTPADDING", (1, 0), (1, 0), 0),
+                ("RIGHTPADDING", (1, 0), (1, 0), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    return outer
+
+
 # ---------- Shared two-pass render pipeline ----------
 def _measure_header_height(header_flowables: Sequence[Any]) -> float:
     total = 0.0
@@ -793,6 +986,61 @@ def _draw_header(canvas, header_flowables) -> None:
         y_cursor -= h
 
 
+class _NumberedCanvas(Canvas):
+    """Single-pass canvas that stamps 'Page X of Y' once total pages are known."""
+
+    def __init__(self, *args: Any, footer_text: str = "", **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._footer_text = footer_text
+        self._saved_page_states: list[dict[str, Any]] = []
+
+    def showPage(self) -> None:
+        self._saved_page_states.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self) -> None:
+        total_pages = len(self._saved_page_states)
+        for state in self._saved_page_states:
+            self.__dict__.update(state)
+            self._draw_footer(total_pages)
+            super().showPage()
+        super().save()
+
+    def _draw_footer(self, total_pages: int) -> None:
+        self.saveState()
+        self.setStrokeColor(BORDER)
+        self.setLineWidth(0.5)
+        self.line(SIDE_MARGIN, 20, PAGE_SIZE[0] - SIDE_MARGIN, 20)
+        self.setFont(font_name(False), 7)
+        self.setFillColor(TEXT_MUTED)
+        self.drawString(SIDE_MARGIN, 8, self._footer_text)
+        self.setFont(font_name(False), 6.5)
+        page_str = f"Page {self._pageNumber}"
+        if total_pages:
+            page_str += f" of {total_pages}"
+        self.drawRightString(PAGE_SIZE[0] - SIDE_MARGIN, 8, page_str)
+        self.restoreState()
+
+
+def _draw_watermark(canvas, top_margin: float) -> None:
+    """Draw a faint centered brand logo watermark over the page body."""
+    lp = logo_path()
+    if lp is None:
+        return
+    img_w, img_h = _logo_dimensions(str(lp))
+    if not img_h:
+        return
+    wm_height = 200.0
+    wm_width = round(wm_height * (img_w / img_h), 2)
+    x = (PAGE_SIZE[0] - wm_width) / 2.0
+    frame_mid_y = (BOTTOM_MARGIN + (PAGE_SIZE[1] - top_margin)) / 2.0
+    y = frame_mid_y - (wm_height / 2.0)
+    canvas.saveState()
+    canvas.setFillAlpha(0.06)
+    canvas.drawImage(str(lp), x, y, width=wm_width, height=wm_height, mask=None)
+    canvas.restoreState()
+
+
 def render_document(
     build_story,
     build_header,
@@ -802,7 +1050,7 @@ def render_document(
     pdf_title: str = "",
     pdf_author: str = "",
 ) -> bytes:
-    """Build a PDF in two passes: first counts pages, second draws footer/paging."""
+    """Build a PDF in a single pass with dynamic header measurement and page-of-total footer."""
     register_fonts()
     density = pdf_density()
     styles = make_styles(density)
@@ -815,19 +1063,6 @@ def render_document(
     )
     cont_height = _measure_header_height(cont_flowables)
     later_top_margin = PINNING_SPACE + cont_height + 4
-
-    def _make_doc(buf: io.BytesIO) -> BaseDocTemplate:
-        return BaseDocTemplate(
-            buf,
-            pagesize=PAGE_SIZE,
-            leftMargin=SIDE_MARGIN,
-            rightMargin=SIDE_MARGIN,
-            topMargin=first_top_margin,
-            bottomMargin=BOTTOM_MARGIN,
-            title=pdf_title or None,
-            author=pdf_author or None,
-            pageCompression=1,
-        )
 
     def _make_frame(top_m: float, frame_id: str) -> Frame:
         return Frame(
@@ -842,73 +1077,63 @@ def render_document(
             id=frame_id,
         )
 
-    def _story_with_templates() -> list[Any]:
-        story = list(build_story(density, styles))
-        if build_cont_header is not None:
-            story.insert(0, NextPageTemplate("later"))
-        return story
+    story = list(build_story(density, styles))
+    if build_cont_header is not None:
+        story.insert(0, NextPageTemplate("later"))
 
     buffer = io.BytesIO()
-    doc = _make_doc(buffer)
+    doc = BaseDocTemplate(
+        buffer,
+        pagesize=PAGE_SIZE,
+        leftMargin=SIDE_MARGIN,
+        rightMargin=SIDE_MARGIN,
+        topMargin=first_top_margin,
+        bottomMargin=BOTTOM_MARGIN,
+        title=pdf_title or None,
+        author=pdf_author or None,
+        pageCompression=1,
+    )
 
-    def on_first_count(canvas, _doc):
+    def on_first(canvas, _doc):
         canvas.saveState()
         _draw_header(canvas, header_flowables)
         canvas.restoreState()
 
-    def on_later_count(canvas, _doc):
+    def on_first_end(canvas, _doc):
+        _draw_watermark(canvas, first_top_margin)
+
+    def on_later(canvas, _doc):
         canvas.saveState()
         _draw_header(canvas, cont_flowables)
         canvas.restoreState()
 
-    templates_count = [
-        PageTemplate(id="first", frames=[_make_frame(first_top_margin, "first")], onPage=on_first_count),
+    def on_later_end(canvas, _doc):
+        _draw_watermark(canvas, later_top_margin)
+
+    templates = [
+        PageTemplate(
+            id="first",
+            frames=[_make_frame(first_top_margin, "first")],
+            onPage=on_first,
+            onPageEnd=on_first_end,
+        ),
     ]
     if build_cont_header is not None:
-        templates_count.append(
-            PageTemplate(id="later", frames=[_make_frame(later_top_margin, "later")], onPage=on_later_count)
+        templates.append(
+            PageTemplate(
+                id="later",
+                frames=[_make_frame(later_top_margin, "later")],
+                onPage=on_later,
+                onPageEnd=on_later_end,
+            )
         )
-    doc.addPageTemplates(templates_count)
-    doc.build(_story_with_templates())
-    total_pages = doc.page
+    doc.addPageTemplates(templates)
+    doc.build(
+        story,
+        canvasmaker=lambda *args, **kwargs: _NumberedCanvas(
+            *args, footer_text=footer_text, **kwargs
+        ),
+    )
     if total_pages_holder is not None:
-        total_pages_holder["total"] = total_pages
-
-    buffer = io.BytesIO()
-    doc = _make_doc(buffer)
-
-    def _draw_footer(canvas, doc_):
-        canvas.setStrokeColor(BORDER)
-        canvas.setLineWidth(0.5)
-        canvas.line(SIDE_MARGIN, 20, PAGE_SIZE[0] - SIDE_MARGIN, 20)
-        canvas.setFont(font_name(False), 7)
-        canvas.setFillColor(TEXT_MUTED)
-        canvas.drawString(SIDE_MARGIN, 8, footer_text)
-        canvas.setFont(font_name(False), 6.5)
-        page_str = f"Page {doc_.page}"
-        if total_pages:
-            page_str += f" of {total_pages}"
-        canvas.drawRightString(PAGE_SIZE[0] - SIDE_MARGIN, 8, page_str)
-
-    def on_first(canvas, doc_):
-        canvas.saveState()
-        _draw_header(canvas, header_flowables)
-        _draw_footer(canvas, doc_)
-        canvas.restoreState()
-
-    def on_later(canvas, doc_):
-        canvas.saveState()
-        _draw_header(canvas, cont_flowables)
-        _draw_footer(canvas, doc_)
-        canvas.restoreState()
-
-    templates_final = [
-        PageTemplate(id="first", frames=[_make_frame(first_top_margin, "first")], onPage=on_first),
-    ]
-    if build_cont_header is not None:
-        templates_final.append(
-            PageTemplate(id="later", frames=[_make_frame(later_top_margin, "later")], onPage=on_later)
-        )
-    doc.addPageTemplates(templates_final)
-    doc.build(_story_with_templates())
+        total_pages_holder["total"] = doc.page
     return buffer.getvalue()

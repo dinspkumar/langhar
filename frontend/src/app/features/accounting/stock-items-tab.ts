@@ -1,12 +1,13 @@
-import { CommonModule } from '@angular/common';
+import { DecimalPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TallyStockItem } from '../../core/models/tally-data.model';
+import { TablePagination } from '../../shared/components/table-pagination/table-pagination';
 
 @Component({
   selector: 'app-stock-items-tab',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [DecimalPipe, FormsModule, TablePagination],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="panel" aria-labelledby="stock-title">
@@ -69,38 +70,12 @@ import { TallyStockItem } from '../../core/models/tally-data.model';
           </tbody>
         </table>
       </div>
-      @if (filteredStockItems().length > pageSize()) {
-        <footer class="table-footer">
-          <span>
-            Showing <strong>{{ (safePage() - 1) * pageSize() + 1 }}</strong
-            >–<strong>{{
-              safePage() * pageSize() > filteredStockItems().length
-                ? filteredStockItems().length
-                : safePage() * pageSize()
-            }}</strong>
-            of <strong>{{ filteredStockItems().length }}</strong> items
-          </span>
-          <div class="pagination-controls">
-            <button
-              class="button button-small button-quiet"
-              type="button"
-              (click)="page.set(safePage() - 1)"
-              [disabled]="safePage() <= 1"
-            >
-              <span class="material-symbols-outlined" aria-hidden="true">chevron_left</span>Previous
-            </button>
-            <span class="page-count">{{ safePage() }} / {{ totalPages() }}</span>
-            <button
-              class="button button-small button-quiet"
-              type="button"
-              (click)="page.set(safePage() + 1)"
-              [disabled]="safePage() >= totalPages()"
-            >
-              Next<span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
-            </button>
-          </div>
-        </footer>
-      }
+      <app-table-pagination
+        [totalItems]="filteredStockItems().length"
+        [(page)]="page"
+        [(pageSize)]="pageSize"
+        itemLabel="items"
+      />
     </section>
   `,
   styles: `

@@ -29,4 +29,5 @@ export interface SyncRun {
 export interface SyncRunPayload {
   from_date: string | null;
   to_date: string | null;
+  all_history?: boolean;
 }

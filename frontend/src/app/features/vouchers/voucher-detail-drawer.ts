@@ -1,4 +1,4 @@
-import { CommonModule } from '@angular/common';
+import { DecimalPipe } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -18,7 +18,7 @@ export type DrawerPdfAction = 'download-invoice' | 'download-delivery-note';
 @Component({
   selector: 'app-voucher-detail-drawer',
   standalone: true,
-  imports: [CommonModule],
+  imports: [DecimalPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './voucher-detail-drawer.css',
   templateUrl: './voucher-detail-drawer.html',

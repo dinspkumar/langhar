@@ -1,13 +1,13 @@
-import { CommonModule } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TallyLedger } from '../../core/models/tally-data.model';
 import { formatSignedBalance } from '../../core/utils/voucher-utils';
+import { TablePagination } from '../../shared/components/table-pagination/table-pagination';
 
 @Component({
   selector: 'app-ledgers-tab',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [FormsModule, TablePagination],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="panel" aria-labelledby="ledgers-title">
@@ -87,38 +87,12 @@ import { formatSignedBalance } from '../../core/utils/voucher-utils';
           </tbody>
         </table>
       </div>
-      @if (filteredLedgers().length > pageSize()) {
-        <footer class="table-footer">
-          <span>
-            Showing <strong>{{ (safePage() - 1) * pageSize() + 1 }}</strong
-            >–<strong>{{
-              safePage() * pageSize() > filteredLedgers().length
-                ? filteredLedgers().length
-                : safePage() * pageSize()
-            }}</strong>
-            of <strong>{{ filteredLedgers().length }}</strong> ledgers
-          </span>
-          <div class="pagination-controls">
-            <button
-              class="button button-small button-quiet"
-              type="button"
-              (click)="page.set(safePage() - 1)"
-              [disabled]="safePage() <= 1"
-            >
-              <span class="material-symbols-outlined" aria-hidden="true">chevron_left</span>Previous
-            </button>
-            <span class="page-count">{{ safePage() }} / {{ totalPages() }}</span>
-            <button
-              class="button button-small button-quiet"
-              type="button"
-              (click)="page.set(safePage() + 1)"
-              [disabled]="safePage() >= totalPages()"
-            >
-              Next<span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
-            </button>
-          </div>
-        </footer>
-      }
+      <app-table-pagination
+        [totalItems]="filteredLedgers().length"
+        [(page)]="page"
+        [(pageSize)]="pageSize"
+        itemLabel="ledgers"
+      />
     </section>
   `,
   styles: `

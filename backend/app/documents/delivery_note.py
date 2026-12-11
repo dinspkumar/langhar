@@ -3,9 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Tuple
 
-from reportlab.lib.enums import TA_CENTER
-from reportlab.lib.styles import ParagraphStyle
-from reportlab.platypus import KeepTogether, Paragraph, Spacer, Table, TableStyle
+from reportlab.platypus import KeepTogether, Spacer, Table, TableStyle
 
 from app.documents.common import (
     BORDER,
@@ -17,44 +15,30 @@ from app.documents.common import (
     ROW_ALT,
     SURFACE_SUBTLE,
     TABLE_HEADER,
-    TEXT_MUTED,
     build_company_header,
     build_continuation_header,
     build_party_info_table,
+    build_sale_meta_rows,
+    build_signature_block,
     font_name,
-    format_date,
-    format_item_qty,
     format_item_qty_with_unit,
+    format_total_qty_display,
     indian_format,
+    is_taxable_rice_sale,
     mono_font_name,
     p_esc,
     render_document,
 )
-from app.documents.invoice import clean_vehicle_number
-
-
-def _delivery_meta_rows(sale: Dict[str, Any]) -> List[Tuple[str, str]]:
-    rows: List[Tuple[str, str]] = [
-        ("DISPATCH DATE", format_date(sale.get("dateISO", ""))),
-    ]
-    if sale.get("invoiceNumber"):
-        rows.append(("INVOICE NO.", str(sale["invoiceNumber"])))
-    if sale.get("reference"):
-        rows.append(("DELIVERY NOTE", str(sale["reference"])))
-    truck_number = clean_vehicle_number(sale.get("truckNumber"))
-    if truck_number:
-        rows.append(("VEHICLE NO.", truck_number))
-    return rows
 
 
 def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, styles: dict):
     story = []
-    is_taxable = (sale.get("voucherType") or "").strip().upper() == "RICE SALES TAXABLE"
+    is_taxable = is_taxable_rice_sale(sale)
 
     info_table = build_party_info_table(
         "DISPATCH / CONSIGNEE",
         sale,
-        _delivery_meta_rows(sale),
+        build_sale_meta_rows(sale, "DISPATCH DATE"),
         density,
         styles,
     )
@@ -68,18 +52,9 @@ def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, s
     col_desc = round(CONTENT_WIDTH - (col_num + col_qty + col_price), 2)
     widths = [col_num, col_desc, col_qty, col_price]
 
+    items = sale.get("items", [])
     rows: List[List[Any]] = [header]
-    total_qty = 0.0
-    units_seen: set[str] = set()
-    for i, item in enumerate(sale.get("items", [])):
-        qstr = format_item_qty(item)
-        try:
-            total_qty += float(qstr)
-        except (TypeError, ValueError):
-            pass
-        unit = (item.get("unit") or "").strip()
-        if unit:
-            units_seen.add(unit)
+    for i, item in enumerate(items):
         qty_display = format_item_qty_with_unit(item) or "\u2014"
         price = f"\u20b9 {indian_format(item.get('rate'))}" + (" + GST" if is_taxable else "")
         rows.append(
@@ -92,7 +67,7 @@ def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, s
         )
 
     items_table = Table(rows, colWidths=widths, repeatRows=1)
-    pad = 4 if density["compact"] else 6
+    pad = 6
     style_cmds = [
         ("FONTNAME", (0, 0), (-1, -1), font_name(False)),
         ("FONTSIZE", (0, 0), (-1, -1), density["item_font_size"]),
@@ -124,15 +99,9 @@ def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, s
     story.append(items_table)
     story.append(Spacer(1, 6))
 
-    tq_display = (
-        str(int(total_qty))
-        if total_qty and total_qty.is_integer()
-        else (str(round(total_qty, 3)) if total_qty else "\u2014")
-    )
-    if len(units_seen) == 1 and tq_display != "\u2014":
-        tq_display = f"{tq_display} {next(iter(units_seen))}"
+    tq_display = format_total_qty_display(items) or "\u2014"
 
-    item_count = len(sale.get("items", []))
+    item_count = len(items)
     items_label = f"{item_count} ITEM" if item_count == 1 else f"{item_count} ITEMS"
     tq_table = Table(
         [[f"DISPATCH SUMMARY: {items_label}", "TOTAL DISPATCHED QTY", tq_display]],
@@ -165,67 +134,15 @@ def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, s
     )
 
     company_upper = (profile.get("company_name") or "").strip().upper()
-    sig_for_style = ParagraphStyle(
-        "dnSigFor",
-        fontName=font_name(True),
-        fontSize=6.8,
-        textColor=INK,
-        leading=8.5,
-        alignment=TA_CENTER,
-    )
-    sig_note_style = ParagraphStyle(
-        "dnSigNote",
-        fontName=font_name(False),
-        fontSize=6.5,
-        textColor=TEXT_MUTED,
-        leading=8.5,
-        alignment=TA_CENTER,
-    )
-    sig_style = ParagraphStyle(
-        "sigLabel",
-        fontName=font_name(False),
-        fontSize=7,
-        textColor=INK_MUTED,
-        leading=9,
-        alignment=TA_CENTER,
-    )
-    sig_col_w = 148
-    gap_w = round(CONTENT_WIDTH - sig_col_w * 2, 2)
-    sig = Table(
-        [
-            [
-                p_esc(f"For {company_upper}", sig_for_style) if company_upper else "",
-                "",
-                Paragraph("Received goods in good condition", sig_note_style),
-            ],
-            ["", "", ""],
-            [
-                Paragraph("Dispatcher / Sender Signature", sig_style),
-                "",
-                Paragraph("Received by / Consignee Signature", sig_style),
-            ],
-        ],
-        colWidths=[sig_col_w, gap_w, sig_col_w],
-        rowHeights=[None, 18, None],
-    )
-    sig.setStyle(
-        TableStyle(
-            [
-                ("VALIGN", (0, 0), (-1, 0), "TOP"),
-                ("VALIGN", (0, 2), (-1, 2), "TOP"),
-                ("LINEABOVE", (0, 2), (0, 2), 0.65, BORDER_DARK),
-                ("LINEABOVE", (2, 2), (2, 2), 0.65, BORDER_DARK),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 2), (0, 2), 3.5),
-                ("TOPPADDING", (2, 2), (2, 2), 3.5),
-            ]
-        )
+    sig = build_signature_block(
+        "Dispatcher / Sender Signature",
+        "Received by / Consignee Signature",
+        left_top=f"For {company_upper}" if company_upper else "",
+        left_top_bold=True,
+        right_top="Received goods in good condition",
     )
 
-    story.append(KeepTogether([tq_table, Spacer(1, 14), sig]))
+    story.append(KeepTogether([tq_table, Spacer(1, 12), sig]))
     return story
 
 
