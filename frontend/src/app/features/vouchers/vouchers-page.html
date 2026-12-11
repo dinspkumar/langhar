@@ -3,7 +3,7 @@
     mode="loading"
     kicker="Vouchers & invoices"
     title="Loading your vouchers"
-    message="Reading synced vouchers from Cloud Firestore."
+    message="Reading synced vouchers from local database."
     icon="receipt_long"
     hint="This usually takes a moment."
   />
@@ -15,24 +15,17 @@
     [message]="error"
     hint="Sync vouchers from Tally first if you have not run a sync yet."
   >
-    @if (!dbConfigService.isConfigured()) {
-      <a class="button" routerLink="/settings" [queryParams]="{ tab: 'connections' }">
-        <span class="material-symbols-outlined" aria-hidden="true">tune</span>
-        Check connections
-      </a>
-    } @else {
-      <button type="button" (click)="loadVouchers()">
-        <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
-        Try again
-      </button>
-    }
+    <button type="button" (click)="loadVouchers()">
+      <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+      Try again
+    </button>
   </app-page-gate>
 } @else if (tallyDataService.vouchers().length === 0) {
   <app-page-gate
     mode="empty"
     kicker="Vouchers & invoices"
     title="No synced vouchers yet"
-    message="Run a sync from Tally Prime to pull vouchers into Firestore, then browse them and generate invoice or delivery-note PDFs here."
+    message="Run a sync from Tally Prime to pull vouchers into Langhar, then browse them and generate invoice or delivery-note PDFs here."
     icon="receipt_long"
   >
     <a class="button" routerLink="/sync">

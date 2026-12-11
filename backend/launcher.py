@@ -5,9 +5,6 @@ import argparse
 import logging
 import multiprocessing
 import os
-import shutil
-import socket
-import subprocess
 import sys
 import threading
 import time
@@ -24,7 +21,7 @@ if str(_THIS_DIR) not in sys.path:
 
 import uvicorn  # noqa: E402
 
-from app.core.config import data_dir, firestore_settings, is_frozen  # noqa: E402
+from app.core.config import data_dir, is_frozen  # noqa: E402
 from app.main import app  # noqa: E402
 
 logger = logging.getLogger("langhar.launcher")
@@ -174,169 +171,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _firebase_runtime_dir() -> Path | None:
-    """Locate bundled portable Firebase runtime (node + jre + firebase-tools)."""
-    override = (os.getenv("LANGHAR_FIREBASE_RUNTIME") or "").strip()
-    if override:
-        candidate = Path(override).expanduser()
-        return candidate if candidate.is_dir() else None
-    if is_frozen():
-        candidate = Path(sys.executable).resolve().parent / "firebase-runtime"
-        return candidate if candidate.is_dir() else None
-    return None
-
-
-def _seed_emulator_cache(runtime_dir: Path) -> None:
-    """Copy pre-bundled Firestore emulator JARs into ~/.cache/firebase/emulators if missing."""
-    src_cache = runtime_dir / "emulators-cache"
-    if not src_cache.is_dir():
-        return
-    dest_cache = Path.home() / ".cache" / "firebase" / "emulators"
-    try:
-        dest_cache.mkdir(parents=True, exist_ok=True)
-        for item in src_cache.iterdir():
-            target = dest_cache / item.name
-            if not target.exists():
-                if item.is_dir():
-                    shutil.copytree(item, target)
-                else:
-                    shutil.copy2(item, target)
-    except OSError as err:
-        logger.warning("Could not seed Firebase emulator cache: %s", err)
-
-
-def _is_tcp_open(host: str, port: int, timeout: float = 0.5) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
-def _parse_host_port(host_port: str) -> tuple[str, int]:
-    if ":" in host_port:
-        host, port_str = host_port.rsplit(":", 1)
-        try:
-            return host.strip() or "127.0.0.1", int(port_str.strip())
-        except ValueError:
-            pass
-    return "127.0.0.1", 8080
-
-
-def _start_local_emulator() -> subprocess.Popen[bytes] | None:
-    """Auto-start local Firestore emulator if configured/defaulted and not already running."""
-    if os.getenv("LANGHAR_NO_EMULATOR") == "1":
-        return None
-
-    runtime_dir = _firebase_runtime_dir()
-    settings = firestore_settings()
-
-    if settings["mode"] == "unconfigured" and runtime_dir is not None:
-        os.environ.setdefault("FIRESTORE_EMULATOR_HOST", "127.0.0.1:8080")
-        os.environ.setdefault("FIREBASE_PROJECT_ID", "demo-langhar")
-        settings = firestore_settings()
-
-    if settings["mode"] != "emulator":
-        return None
-
-    emu_host, emu_port = _parse_host_port(settings.get("emulator_host") or "127.0.0.1:8080")
-    if _is_tcp_open(emu_host, emu_port):
-        logger.info("Local Firestore emulator already running at %s:%d", emu_host, emu_port)
-        return None
-
-    project_id = settings.get("project_id") or "demo-langhar"
-    emu_data_dir = data_dir() / "firestore-emulator"
-    emu_data_dir.mkdir(parents=True, exist_ok=True)
-
-    env = os.environ.copy()
-    cmd: list[str]
-    cwd: str | None = None
-
-    if runtime_dir is not None:
-        _seed_emulator_cache(runtime_dir)
-        node_exe = runtime_dir / "node" / ("node.exe" if os.name == "nt" else "node")
-        firebase_js = (
-            runtime_dir / "firebase-tools" / "node_modules" / "firebase-tools" / "lib" / "bin" / "firebase.js"
-        )
-        jre_bin = runtime_dir / "jre" / "bin"
-        project_dir = runtime_dir / "project"
-        if not node_exe.is_file() or not firebase_js.is_file():
-            logger.warning("Bundled firebase-runtime is incomplete at %s", runtime_dir)
-            return None
-        path_parts = [str(node_exe.parent)]
-        if jre_bin.is_dir():
-            path_parts.insert(0, str(jre_bin))
-            env["JAVA_HOME"] = str(runtime_dir / "jre")
-        if env.get("PATH"):
-            path_parts.append(env["PATH"])
-        env["PATH"] = os.pathsep.join(path_parts)
-        cmd = [str(node_exe), str(firebase_js)]
-        if project_dir.is_dir():
-            cwd = str(project_dir)
-    else:
-        firebase_bin = shutil.which("firebase")
-        if not firebase_bin:
-            return None
-        cmd = [firebase_bin]
-
-    cmd.extend(["emulators:start", "--only", "firestore", "--project", project_id])
-    if (emu_data_dir / "firebase-export-metadata.json").is_file():
-        cmd.extend(["--import", str(emu_data_dir)])
-    cmd.extend(["--export-on-exit", str(emu_data_dir)])
-
-    log_dir = data_dir() / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    emu_log = open(log_dir / "firestore-emulator.log", "ab")  # noqa: SIM115
-
-    creationflags = 0
-    if os.name == "nt":
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
-            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-        )
-
-    logger.info("Starting local Firestore emulator for project '%s'...", project_id)
-    proc = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        env=env,
-        stdout=emu_log,
-        stderr=subprocess.STDOUT,
-        creationflags=creationflags,
-    )
-
-    deadline = time.monotonic() + 25.0
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            logger.warning("Local Firestore emulator exited early with code %s", proc.returncode)
-            return None
-        if _is_tcp_open(emu_host, emu_port, timeout=0.5):
-            logger.info("Local Firestore emulator is ready at %s:%d", emu_host, emu_port)
-            return proc
-        time.sleep(0.4)
-
-    logger.warning("Timed out waiting for local Firestore emulator at %s:%d", emu_host, emu_port)
-    return proc
-
-
-def _stop_local_emulator(proc: subprocess.Popen[bytes] | None) -> None:
-    if proc is None or proc.poll() is not None:
-        return
-    logger.info("Stopping local Firestore emulator...")
-    try:
-        if os.name == "nt":
-            import signal
-
-            proc.send_signal(signal.CTRL_BREAK_EVENT)
-        else:
-            proc.terminate()
-        proc.wait(timeout=8.0)
-    except Exception:  # noqa: BLE001
-        try:
-            proc.kill()
-        except OSError:
-            pass
-
-
 def _run_with_webview(
     server: uvicorn.Server,
     connect_host: str,
@@ -373,10 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     _load_env_files()
     _configure_logging(args.log_level)
 
-    emulator_proc: subprocess.Popen[bytes] | None = None
     try:
-        emulator_proc = _start_local_emulator()
-
         connect_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
         open_ui = not args.no_browser and os.getenv("NO_OPEN") != "1"
         force_browser = args.browser or os.getenv("LANGHAR_OPEN_BROWSER") == "1"
@@ -422,8 +253,6 @@ def main(argv: list[str] | None = None) -> int:
                 f"{data_dir() / 'logs' / 'langhar.log'}"
             )
         return 1
-    finally:
-        _stop_local_emulator(emulator_proc)
     return 0
 
 

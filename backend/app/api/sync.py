@@ -1,8 +1,7 @@
 """Sync run API: start a run, list runs, get one run.
 
 Runs execute in a FastAPI ``BackgroundTasks`` worker after the 202
-response; progress is polled from the meta-store ``sync_runs`` table, so
-history works even when Firestore is temporarily unreachable.
+response; progress is polled from the ``sync_runs`` table in SQLite.
 """
 
 from datetime import datetime, timezone
@@ -17,7 +16,6 @@ from app.models.meta import SyncRunRecord, TallyConfigRecord
 from app.schemas import SyncRunCreate as SyncRunCreateSchema
 from app.schemas import SyncRunOut, SyncStepOut
 from app.services import sync_engine
-from app.services.target_db import load_firestore_config, make_target_client
 from app.tally.client import TallyClient
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
@@ -35,10 +33,6 @@ def _build_tally_client(tally_cfg: dict) -> TallyClient:
         company=tally_cfg.get("company") or None,
         timeout=int(tally_cfg.get("timeout_seconds") or 30),
     )
-
-
-def _build_target_client(db_cfg: dict):
-    return make_target_client(db_cfg)
 
 
 # -- Mapping -----------------------------------------------------------------
@@ -98,12 +92,6 @@ def start_run(
             status_code=422,
             detail="Tally connection is not configured. Save the Tally setup first.",
         )
-    db_cfg = load_firestore_config()
-    if db_cfg is None:
-        raise HTTPException(
-            status_code=422,
-            detail="Firestore target is not configured. Set FIRESTORE_EMULATOR_HOST or FIREBASE_PROJECT_ID first.",
-        )
     running = (
         session.query(SyncRunRecord)
         .filter(SyncRunRecord.status == "running")
@@ -133,7 +121,6 @@ def start_run(
         sync_engine.run_sync(
             run_id,
             tally_cfg=tally_cfg,
-            target_client_factory=lambda: _build_target_client(db_cfg),
             client_factory=lambda cfg: _build_tally_client(cfg),
             from_date=payload.from_date,
             to_date=payload.to_date,

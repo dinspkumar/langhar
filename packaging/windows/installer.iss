@@ -1,4 +1,4 @@
-; Inno Setup script for Langhar Windows Installer (with bundled local Firebase runtime)
+; Inno Setup script for Langhar Windows Installer
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
@@ -33,9 +33,6 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\..\dist\langhar\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-#if DirExists("..\..\dist\firebase-runtime")
-Source: "..\..\dist\firebase-runtime\*"; DestDir: "{app}\firebase-runtime"; Flags: ignoreversion recursesubdirs createallsubdirs
-#endif
 
 [Icons]
 Name: "{group}\Langhar"; Filename: "{app}\langhar.exe"
@@ -46,36 +43,21 @@ Name: "{autodesktop}\Langhar"; Filename: "{app}\langhar.exe"; Tasks: desktopicon
 Filename: "{app}\langhar.exe"; Description: "{cm:LaunchProgram,Langhar}"; Flags: nowait postinstall skipifsilent
 
 [InstallDelete]
-; Remove stale PyInstaller and Firebase runtime files before installing
+; Remove stale PyInstaller files before installing
 Type: filesandordirs; Name: "{app}\_internal"
-Type: filesandordirs; Name: "{app}\firebase-runtime"
 
 [UninstallDelete]
 ; Clean up any runtime-generated files inside the install directory
 Type: filesandordirs; Name: "{app}\_internal"
-Type: filesandordirs; Name: "{app}\firebase-runtime"
 Type: filesandordirs; Name: "{app}"
 
 [Code]
 procedure StopRunningLangharProcesses(const AppDir: string);
 var
   ResultCode: Integer;
-  PsCmd: string;
 begin
-  { Kill langhar.exe and its child process tree (bundled node/java emulator) }
+  { Kill langhar.exe and its child process tree }
   Exec('taskkill.exe', '/F /T /IM langhar.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-
-  { Also stop any orphaned node.exe/java.exe processes running out of the install dir }
-  if AppDir <> '' then
-  begin
-    PsCmd :=
-      '-NoProfile -NonInteractive -WindowStyle Hidden -Command "' +
-      'Get-CimInstance Win32_Process | ' +
-      'Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith(''' + AppDir + ''', [System.StringComparison]::OrdinalIgnoreCase) } | ' +
-      'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }' +
-      '"';
-    Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  end;
 
   Sleep(500);
 end;

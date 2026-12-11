@@ -3,7 +3,7 @@
     mode="loading"
     kicker="Accounting & masters"
     title="Loading synced Tally data"
-    message="Reading trial balance, ledgers, stock items, and masters from Firestore."
+    message="Reading trial balance, ledgers, stock items, and masters from local database."
     icon="analytics"
     hint="This usually takes a moment."
   />
@@ -14,24 +14,17 @@
     title="Could not load Tally data"
     [message]="error"
   >
-    @if (!dbConfigService.isConfigured()) {
-      <a class="button" routerLink="/settings" [queryParams]="{ tab: 'connections' }">
-        <span class="material-symbols-outlined" aria-hidden="true">tune</span>
-        Check connections
-      </a>
-    } @else {
-      <button type="button" (click)="loadAll()">
-        <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
-        Try again
-      </button>
-    }
+    <button type="button" (click)="loadAll()">
+      <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+      Try again
+    </button>
   </app-page-gate>
 } @else if (!hasAnyData()) {
   <app-page-gate
     mode="empty"
     kicker="Accounting & masters"
     title="No synced Tally data yet"
-    message="Run a sync from Tally Prime to populate ledgers, stock items, vouchers, and the trial balance in Firestore."
+    message="Run a sync from Tally Prime to populate ledgers, stock items, vouchers, and the trial balance in Langhar."
     icon="analytics"
   >
     <a class="button" routerLink="/sync">

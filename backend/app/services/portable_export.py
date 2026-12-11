@@ -1,15 +1,15 @@
-"""Portable JSON export/import of the Firestore target store.
+"""Portable JSON export/import of the SQLite Tally store.
 
-Maintains the ``langhar-portable-export`` v1 JSON format across all 11
-logical tables in ``ORDER`` so exports remain portable between setups:
+Maintains the ``langhar-portable-export`` v1 JSON format across all logical
+tables in ``ORDER`` so exports remain portable between setups:
 
-- On **export**, voucher documents' embedded ``entries`` and
+- On **export**, voucher records' embedded ``entries`` and
   ``inventory_entries`` lists are expanded into ``voucher_entries`` and
   ``voucher_inventory_entries`` tables, and helper minor-unit fields
   (``*_paise`` / ``*_milli``) are omitted so the export matches the
   canonical string-decimal v1 shape.
 - On **import**, ``voucher_entries`` and ``voucher_inventory_entries`` are
-  grouped back onto their parent ``vouchers`` documents, and integer minor
+  grouped back onto their parent ``vouchers`` records, and integer minor
   units (``*_paise`` / ``*_milli``) are computed alongside exact strings.
 """
 
@@ -20,7 +20,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
 from app.models import target as t
+from app.models.meta import TallyDocRecord
 from app.services.sync_engine import upsert_docs_batch
 
 FORMAT = "langhar-portable-export"
@@ -97,13 +101,13 @@ def _strip_helper_fields(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_export(
-    fs_client: Any,
+    db_session: Session,
     *,
     project_id: str | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
 ) -> dict:
-    """Read every target collection from Firestore into a portable v1 dict.
+    """Read every synced collection from SQLite into a portable v1 dict.
 
     ``from_date``/``to_date`` (ISO ``YYYY-MM-DD``, inclusive) limit vouchers
     (and their entries) by ``voucher_date``; masters are always exported.
@@ -112,10 +116,15 @@ def build_export(
 
     for name in _SIMPLE_COLLECTIONS:
         rows: list[dict[str, Any]] = []
-        for snap in fs_client.collection(name).stream():
-            doc = snap.to_dict() or {}
+        db_rows = db_session.execute(
+            select(TallyDocRecord.id, TallyDocRecord.data).where(
+                TallyDocRecord.collection == name
+            )
+        ).all()
+        for doc_id, doc_raw in db_rows:
+            doc = doc_raw or {}
             row = _strip_helper_fields(doc)
-            row.setdefault("external_id", snap.id)
+            row.setdefault("external_id", doc_id)
             rows.append(row)
         tables[name] = rows
 
@@ -123,14 +132,19 @@ def build_export(
     entries_out: list[dict[str, Any]] = []
     inv_entries_out: list[dict[str, Any]] = []
 
-    for snap in fs_client.collection(t.VOUCHERS).stream():
-        doc = snap.to_dict() or {}
+    voucher_rows = db_session.execute(
+        select(TallyDocRecord.id, TallyDocRecord.data).where(
+            TallyDocRecord.collection == t.VOUCHERS
+        )
+    ).all()
+    for doc_id, doc_raw in voucher_rows:
+        doc = doc_raw or {}
         v_date = str(doc.get("voucher_date") or "")[:10]
         if from_date and (not v_date or v_date < from_date[:10]):
             continue
         if to_date and (not v_date or v_date > to_date[:10]):
             continue
-        v_ext = doc.get("external_id") or snap.id
+        v_ext = doc.get("external_id") or doc_id
         voucher_row = _strip_helper_fields(
             {k: v for k, v in doc.items() if k not in ("entries", "inventory_entries")}
         )
@@ -184,7 +198,7 @@ def validate_export(data: Any) -> None:
 
 
 def write_export(
-    fs_client: Any,
+    db_session: Session,
     path: str | Path,
     *,
     project_id: str | None = None,
@@ -193,7 +207,7 @@ def write_export(
 ) -> dict:
     """Build the export and write it as compact JSON to ``path``."""
     data = build_export(
-        fs_client, project_id=project_id, from_date=from_date, to_date=to_date
+        db_session, project_id=project_id, from_date=from_date, to_date=to_date
     )
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -224,8 +238,8 @@ def _normalize_row(table_name: str, raw_row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def import_export(fs_client: Any, data: dict) -> dict[str, int]:
-    """Upsert a portable v1 export into Firestore.
+def import_export(db_session: Session, data: dict) -> dict[str, int]:
+    """Upsert a portable v1 export into SQLite.
 
     Returns the number of rows processed per logical table in ``ORDER``.
     """
@@ -233,15 +247,9 @@ def import_export(fs_client: Any, data: dict) -> dict[str, int]:
     tables = data.get("tables") or {}
     counts: dict[str, int] = {name: 0 for name in ORDER}
 
-    for name in (
-        "companies",
-        "ledger_groups",
-        "ledgers",
-        "stock_groups",
-        "units",
-        "stock_items",
-        "godowns",
-    ):
+    for name in _SIMPLE_COLLECTIONS:
+        if name == t.TRIAL_BALANCE_LINES:
+            continue
         raw_rows = tables.get(name) or []
         counts[name] = len(raw_rows)
         items: list[tuple[str, dict[str, Any]]] = []
@@ -251,9 +259,9 @@ def import_export(fs_client: Any, data: dict) -> dict[str, int]:
             if not ext_id:
                 raise ValueError(f"Row in {name!r} is missing 'external_id'.")
             items.append((ext_id, row))
-        upsert_docs_batch(fs_client, name, items)
+        upsert_docs_batch(db_session, name, items)
 
-    # Group voucher child rows so they are embedded into each voucher document.
+    # Group voucher child rows so they are embedded into each voucher record.
     raw_entries = tables.get("voucher_entries") or []
     raw_inv = tables.get("voucher_inventory_entries") or []
     counts["voucher_entries"] = len(raw_entries)
@@ -288,7 +296,7 @@ def import_export(fs_client: Any, data: dict) -> dict[str, int]:
         if "inventory_entries" not in v_row or ext_id in inv_by_voucher:
             v_row["inventory_entries"] = inv_by_voucher.get(ext_id, [])
         voucher_items.append((ext_id, v_row))
-    upsert_docs_batch(fs_client, t.VOUCHERS, voucher_items)
+    upsert_docs_batch(db_session, t.VOUCHERS, voucher_items)
 
     raw_tb = tables.get("trial_balance_lines") or []
     counts["trial_balance_lines"] = len(raw_tb)
@@ -305,7 +313,7 @@ def import_export(fs_client: Any, data: dict) -> dict[str, int]:
         )
         tb_items.append((doc_id, row))
     upsert_docs_batch(
-        fs_client,
+        db_session,
         t.TRIAL_BALANCE_LINES,
         tb_items,
         doc_id_fn=lambda doc_id: doc_id,

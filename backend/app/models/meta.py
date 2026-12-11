@@ -1,9 +1,8 @@
-"""Meta-store models (local SQLite). Holds the Tally endpoint config and
-sync-run records; Firestore settings come from environment / ADC."""
+"""SQLite models for Langhar (langhar.db): config, sync history, and synced Tally data."""
 
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Integer, String, Text, func
+from sqlalchemy import JSON, DateTime, Index, Integer, String, Text, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -35,14 +34,12 @@ class TallyConfigRecord(Base):
 
 
 class SyncRunRecord(Base):
-    """One manual sync run. Kept in the local meta-store (not Firestore) so
-    the history page and run-status polling keep working even when Firestore
-    is unreachable."""
+    """One manual sync run."""
 
     __tablename__ = "sync_runs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    # running | succeeded | partial | failed
+    # running | succeeded | partial | failed | cancelled
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="running")
     company_name: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     tally_host: Mapped[str] = mapped_column(String(255), nullable=False, default="")
@@ -86,21 +83,24 @@ class CompanyProfileRecord(Base):
     )
 
 
-class FirestoreConfigRecord(Base):
-    """Singleton row (id = 1) holding user-saved Firestore target settings."""
+class TallyDocRecord(Base):
+    """Synced Tally master, voucher, or trial balance record stored in SQLite."""
 
-    __tablename__ = "firestore_config"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    # "emulator" | "cloud"
-    mode: Mapped[str] = mapped_column(String(20), nullable=False, default="emulator")
-    project_id: Mapped[str] = mapped_column(String(255), nullable=False, default="")
-    database_id: Mapped[str] = mapped_column(String(255), nullable=False, default="(default)")
-    emulator_host: Mapped[str] = mapped_column(String(255), nullable=False, default="")
-    credentials_path: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
-        nullable=False,
+    __tablename__ = "tally_docs"
+    __table_args__ = (
+        Index("ix_tally_docs_col_vdate", "collection", "voucher_date"),
+        Index("ix_tally_docs_col_period", "collection", "period_from", "period_to"),
     )
+
+    collection: Mapped[str] = mapped_column(String(64), primary_key=True)
+    id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    external_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    name: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    voucher_date: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    voucher_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    period_from: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    period_to: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    content_hash: Mapped[str] = mapped_column(String(32), nullable=False)
+    data: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(40), nullable=False)

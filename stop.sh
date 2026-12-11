@@ -10,8 +10,6 @@ set -euo pipefail
 
 BACKEND_PORT="${BACKEND_PORT:-8000}"
 FRONTEND_PORT="${FRONTEND_PORT:-4200}"
-FIRESTORE_PORT="${FIRESTORE_PORT:-8080}"
-EMULATOR_UI_PORT="${EMULATOR_UI_PORT:-4000}"
 
 pids_on() {
     lsof -nP -tiTCP:"$1" -sTCP:LISTEN 2>/dev/null || true
@@ -44,9 +42,7 @@ stop_port() {
     echo "$label stopped."
 }
 
-# Stop order mirrors start.sh teardown: frontend, backend, then emulator.
+# Stop order mirrors start.sh teardown: frontend, then backend.
 stop_port "$FRONTEND_PORT" "Frontend"
 stop_port "$BACKEND_PORT" "Backend"
-stop_port "$FIRESTORE_PORT" "Firestore emulator" INT
-stop_port "$EMULATOR_UI_PORT" "Firestore emulator UI" INT
 echo "Langhar stopped."

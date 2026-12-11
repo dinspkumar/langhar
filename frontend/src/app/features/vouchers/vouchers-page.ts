@@ -18,7 +18,6 @@ import type { SaleRecord } from '../../core/models/bill.model';
 import type { VoucherItem } from '../../core/models/tally-data.model';
 import { mapVoucherToSaleRecord, normalizeVehicleNumber } from '../../core/services/bill.mapper';
 import { BillService } from '../../core/services/bill.service';
-import { DbConfigService } from '../../core/services/db-config.service';
 import { TallyDataService } from '../../core/services/tally-data.service';
 import { extractApiErrorMessage } from '../../core/utils/api-error';
 import {
@@ -78,7 +77,6 @@ const NUMERIC_LOCALE_COMPARE_OPTIONS: Intl.CollatorOptions = {
 })
 export class VouchersPage implements OnDestroy {
   readonly tallyDataService = inject(TallyDataService);
-  readonly dbConfigService = inject(DbConfigService);
   private readonly billService = inject(BillService);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly destroyRef = inject(DestroyRef);
@@ -259,10 +257,7 @@ export class VouchersPage implements OnDestroy {
       .pipe(debounceTime(200), takeUntilDestroyed(this.destroyRef))
       .subscribe((value) => this.searchQuery.set(value));
 
-    this.dbConfigService.ensureLoaded().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => this.loadVouchers(),
-      error: () => this.loadVouchers(),
-    });
+    this.loadVouchers();
   }
 
   loadVouchers(): void {
@@ -279,7 +274,7 @@ export class VouchersPage implements OnDestroy {
         error: (err: HttpErrorResponse) => {
           this.loading.set(false);
           this.loadError.set(
-            extractApiErrorMessage(err, 'Could not load synced vouchers from Firestore.'),
+            extractApiErrorMessage(err, 'Could not load synced vouchers.'),
           );
         },
       });

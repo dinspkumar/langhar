@@ -5,7 +5,7 @@
       <h1 id="sync-page-title">Sync &amp; backup</h1>
       <p>
         Pull companies, ledgers, masters, DayBook vouchers, and trial balance from Tally Prime
-        into Cloud Firestore, review past runs, or export/import portable JSON backups.
+        into local SQLite, review past runs, or export/import portable JSON backups.
       </p>
     </div>
   </header>
@@ -75,26 +75,12 @@
           <section class="panel sync-readiness-panel" aria-label="Connection readiness">
             <div class="readiness-row">
               <div class="readiness-item">
-                <span
-                  class="material-symbols-outlined"
-                  [class.step-done]="dbConfigService.isConfigured()"
-                  [class.step-next]="!dbConfigService.isConfigured()"
-                  aria-hidden="true"
-                >
-                  {{ dbConfigService.isConfigured() ? 'check_circle' : 'radio_button_unchecked' }}
+                <span class="material-symbols-outlined step-done" aria-hidden="true">
+                  check_circle
                 </span>
                 <div>
-                  <strong>Firestore target</strong>
-                  @if (dbConfigService.config(); as cfg) {
-                    @if (cfg.configured) {
-                      <span>
-                        {{ cfg.mode === 'emulator' ? 'Emulator ' + cfg.emulator_host : 'Cloud' }} ·
-                        {{ cfg.project_id }}
-                      </span>
-                    } @else {
-                      <span>Not configured</span>
-                    }
-                  }
+                  <strong>Local database</strong>
+                  <span>SQLite (langhar.db)</span>
                 </div>
               </div>
 

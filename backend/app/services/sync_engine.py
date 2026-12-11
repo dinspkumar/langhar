@@ -1,17 +1,18 @@
-"""Sync engine (Firestore): Tally Prime -> Cloud Firestore, manually run.
+"""Sync engine: Tally Prime -> SQLite (langhar.db), manually run.
 
 Steps, in order: connection (with the unambiguous-company rule) ->
 companies -> ledger groups -> ledgers -> stock groups -> units ->
 stock items -> godowns -> vouchers (monthly DayBook chunks) ->
-trial balance. Every step is recorded on the meta-store ``SyncRunRecord``
-so the UI can poll progress; a failed *critical* step (connection /
-companies / ledgers) aborts the run, a failed later step leaves the run
-``partial``.
+trial balance. Every step is recorded on ``SyncRunRecord`` in the same
+SQLite database so the UI can poll progress; a failed *critical* step
+(connection / companies / ledgers) aborts the run, a failed later step
+leaves the run ``partial``.
 
-All target writes are idempotent upserts keyed by ``external_id`` (the
-Tally GUID, or a stable synthetic hash when Tally supplies none) used as the
-Firestore document ID. Voucher documents embed ``entries`` and
-``inventory_entries`` so re-syncing a voucher replaces its lines atomically.
+All target writes are idempotent upserts keyed by ``(collection, id)``
+where ``id`` is derived from ``external_id`` (the Tally GUID, or a stable
+synthetic hash when Tally supplies none). Voucher records embed ``entries``
+and ``inventory_entries`` so re-syncing a voucher replaces its lines
+atomically.
 
 Precision convention: money and quantities are stored as both exact decimal
 strings and signed integer minor units (``*_paise`` / ``*_milli``).
@@ -31,12 +32,13 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from google.cloud.firestore_v1.base_query import FieldFilter
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session
 
 from app.core.meta_db import session_scope as default_session_scope
 from app.models import target as t
-from app.models.meta import SyncRunRecord
-from app.services import firestore_guard as g
+from app.models.meta import SyncRunRecord, TallyDocRecord
 from app.tally.company import company_matches
 from app.tally.parser import safe_decimal, safe_float
 
@@ -358,10 +360,10 @@ def _content_hash(doc: dict[str, Any]) -> str:
 
 
 def _apply_written_to_name_map(
-    fs_client: Any, collection_name: str, written: dict[str, dict[str, Any]]
+    db_session: Session, collection_name: str, written: dict[str, dict[str, Any]]
 ) -> None:
     """Keep a cached name map current after writes (no re-read of the collection)."""
-    mapping = _NAME_MAPS.get((id(fs_client), collection_name))
+    mapping = _NAME_MAPS.get((id(db_session), collection_name))
     if mapping is None:
         return
     for key, doc in written.items():
@@ -374,30 +376,30 @@ def _apply_written_to_name_map(
 
 
 def _seed_name_map(
-    fs_client: Any, collection_name: str, items: list[tuple[str, dict[str, Any]]]
+    db_session: Session, collection_name: str, items: list[tuple[str, dict[str, Any]]]
 ) -> dict[str, str]:
-    """Build the name map from the just-synced payload instead of re-reading Firestore."""
+    """Build the name map from the just-synced payload instead of re-reading SQLite."""
     mapping: dict[str, str] = {}
     for key, doc in items:
         name = doc.get("name")
         if name:
             mapping[str(name).strip().casefold()] = str(doc.get("external_id") or key)
-    _NAME_MAPS[(id(fs_client), collection_name)] = mapping
+    _NAME_MAPS[(id(db_session), collection_name)] = mapping
     return mapping
 
 
 def upsert_docs_batch(
-    fs_client: Any,
+    db_session: Session,
     collection_name: str,
     items: list[tuple[str, dict[str, Any]]],
     *,
     doc_id_fn: Callable[[str], str] = t.safe_doc_id,
     chunk_size: int = _BATCH_SIZE,
 ) -> dict[str, dict[str, Any]]:
-    """Idempotent batched upsert into a Firestore collection.
+    """Idempotent batched upsert into SQLite ``tally_docs``.
 
     Preserves ``created_at`` for existing documents and updates ``updated_at``
-    on every write. Commits in chunks of at most 500 operations.
+    on every write. Skips unchanged rows based on ``content_hash``.
     """
     if not items:
         return {}
@@ -406,70 +408,83 @@ def upsert_docs_batch(
     for key, values in items:
         deduped[key] = values
 
-    col_ref = fs_client.collection(collection_name)
     ordered = list(deduped.items())
     written: dict[str, dict[str, Any]] = {}
     now = _now_iso()
-    chunk_size = min(chunk_size, g.MAX_BATCH_OPS)
 
     for offset in range(0, len(ordered), chunk_size):
         chunk = ordered[offset : offset + chunk_size]
-        refs = [col_ref.document(doc_id_fn(key)) for key, _ in chunk]
+        doc_ids = [doc_id_fn(key) for key, _ in chunk]
 
-        # One read per doc, limited to the two fields we need (cheap on the wire).
-        g.charge("reads", len(refs))
-        existing: dict[str, dict[str, Any]] = {}
-        for snap in g.with_backoff(
-            lambda: list(fs_client.get_all(refs, field_paths=["created_at", _HASH_FIELD]))
-        ):
-            if snap.exists:
-                existing[snap.id] = snap.to_dict() or {}
+        existing_rows = db_session.execute(
+            select(
+                TallyDocRecord.id,
+                TallyDocRecord.created_at,
+                TallyDocRecord.content_hash,
+            ).where(
+                TallyDocRecord.collection == collection_name,
+                TallyDocRecord.id.in_(doc_ids),
+            )
+        ).all()
+        existing = {
+            row.id: {"created_at": row.created_at, "content_hash": row.content_hash}
+            for row in existing_rows
+        }
 
-        pending: list[tuple[str, Any, dict[str, Any], int]] = []
-        for (key, values), ref in zip(chunk, refs):
+        rows_to_upsert: list[dict[str, Any]] = []
+        pending_written: list[tuple[str, dict[str, Any]]] = []
+        for (key, values), doc_id in zip(chunk, doc_ids):
             doc = dict(values)
             doc.setdefault("external_id", key)
             digest = _content_hash(doc)
-            prior = existing.get(ref.id)
-            if prior is not None and prior.get(_HASH_FIELD) == digest:
+            prior = existing.get(doc_id)
+            if prior is not None and prior["content_hash"] == digest:
                 continue  # unchanged: skip the write entirely
             doc[_HASH_FIELD] = digest
-            fitted = g.fit_document(doc, key)
-            if fitted is None:
-                continue
-            fitted["created_at"] = (
-                (prior or {}).get("created_at") or fitted.get("created_at") or now
+            created_at = (prior or {}).get("created_at") or doc.get("created_at") or now
+            doc["created_at"] = created_at
+            doc["updated_at"] = now
+            rows_to_upsert.append(
+                {
+                    "collection": collection_name,
+                    "id": doc_id,
+                    "external_id": str(doc["external_id"]),
+                    "name": _str(doc.get("name"), 500) or None,
+                    "voucher_date": _str(doc.get("voucher_date"), 10) or None,
+                    "voucher_type": _str(doc.get("voucher_type"), 120) or None,
+                    "period_from": _str(doc.get("period_from"), 10) or None,
+                    "period_to": _str(doc.get("period_to"), 10) or None,
+                    "content_hash": digest,
+                    "data": doc,
+                    "created_at": created_at,
+                    "updated_at": now,
+                }
             )
-            fitted["updated_at"] = now
-            pending.append((key, ref, fitted, g.estimate_bytes(fitted)))
+            pending_written.append((key, doc))
 
-        # Commit in groups bounded by op count and request size (10 MiB limit).
-        group: list[tuple[str, Any, dict[str, Any], int]] = []
-        group_bytes = 0
-        for entry in [*pending, None]:
-            if entry is not None and (
-                not group
-                or (
-                    len(group) < g.MAX_BATCH_OPS
-                    and group_bytes + entry[3] <= g.MAX_COMMIT_BYTES
-                )
-            ):
-                group.append(entry)
-                group_bytes += entry[3]
-                continue
-            if group:
-                g.charge("writes", len(group))
-                batch = fs_client.batch()
-                for _key, ref, doc, _size in group:
-                    batch.set(ref, doc)
-                g.with_backoff(batch.commit)
-                for key, _ref, doc, _size in group:
-                    written[key] = doc
-            group = [entry] if entry is not None else []
-            group_bytes = entry[3] if entry is not None else 0
+        if rows_to_upsert:
+            stmt = sqlite_insert(TallyDocRecord).values(rows_to_upsert)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[TallyDocRecord.collection, TallyDocRecord.id],
+                set_={
+                    "external_id": stmt.excluded.external_id,
+                    "name": stmt.excluded.name,
+                    "voucher_date": stmt.excluded.voucher_date,
+                    "voucher_type": stmt.excluded.voucher_type,
+                    "period_from": stmt.excluded.period_from,
+                    "period_to": stmt.excluded.period_to,
+                    "content_hash": stmt.excluded.content_hash,
+                    "data": stmt.excluded.data,
+                    "updated_at": stmt.excluded.updated_at,
+                },
+            )
+            db_session.execute(stmt)
+            for key, doc in pending_written:
+                written[key] = doc
 
     if written:
-        _apply_written_to_name_map(fs_client, collection_name, written)
+        db_session.flush()
+        _apply_written_to_name_map(db_session, collection_name, written)
         bump_data_version()
     logger.info(
         "%s: %d submitted, %d written, %d unchanged/skipped",
@@ -481,50 +496,39 @@ def upsert_docs_batch(
     return written
 
 
-def delete_docs_batch(fs_client: Any, refs: list[Any], chunk_size: int = _BATCH_SIZE) -> None:
-    for offset in range(0, len(refs), chunk_size):
-        part = refs[offset : offset + chunk_size]
-        g.charge("deletes", len(part))
-        batch = fs_client.batch()
-        for ref in part:
-            batch.delete(ref)
-        g.with_backoff(batch.commit)
-
-
-def clear_target_data(fs_client: Any) -> dict[str, int]:
-    """Delete all synced documents across every Langhar Firestore collection."""
-    counts: dict[str, int] = {}
-    for collection_name in t.TARGET_COLLECTIONS:
-        refs = [snap.reference for snap in fs_client.collection(collection_name).stream()]
-        if refs:
-            delete_docs_batch(fs_client, refs)
-        counts[collection_name] = len(refs)
-    for key in [k for k in _NAME_MAPS if k[0] == id(fs_client)]:
+def clear_target_data(db_session: Session) -> dict[str, int]:
+    """Delete all synced documents across every Langhar collection."""
+    raw_counts = dict(
+        db_session.execute(
+            select(TallyDocRecord.collection, func.count())
+            .group_by(TallyDocRecord.collection)
+        ).all()
+    )
+    counts = {name: int(raw_counts.get(name, 0)) for name in t.TARGET_COLLECTIONS}
+    db_session.execute(delete(TallyDocRecord))
+    db_session.flush()
+    for key in [k for k in _NAME_MAPS if k[0] == id(db_session)]:
         del _NAME_MAPS[key]
     bump_data_version()
     return counts
 
 
-def _name_map(fs_client: Any, collection_name: str) -> dict[str, str]:
-    """Case-folded master name -> external_id, from Firestore.
-
-    Cached per run (each full-collection stream bills one read per document);
-    the cache entry is dropped whenever the collection is written.
-    """
-    cache_key = (id(fs_client), collection_name)
+def _name_map(db_session: Session, collection_name: str) -> dict[str, str]:
+    """Case-folded master name -> external_id, from SQLite."""
+    cache_key = (id(db_session), collection_name)
     cached = _NAME_MAPS.get(cache_key)
     if cached is not None:
         return cached
     mapping: dict[str, str] = {}
-    count = 0
-    for snap in fs_client.collection(collection_name).stream():
-        count += 1
-        data = snap.to_dict() or {}
-        name = data.get("name")
-        ext_id = data.get("external_id") or snap.id
+    rows = db_session.execute(
+        select(TallyDocRecord.id, TallyDocRecord.external_id, TallyDocRecord.name).where(
+            TallyDocRecord.collection == collection_name,
+            TallyDocRecord.name.is_not(None),
+        )
+    ).all()
+    for doc_id, ext_id, name in rows:
         if name:
-            mapping[str(name).strip().casefold()] = str(ext_id)
-    g.charge("reads", count)
+            mapping[str(name).strip().casefold()] = str(ext_id or doc_id)
     _NAME_MAPS[cache_key] = mapping
     return mapping
 
@@ -637,10 +641,9 @@ def _step_companies(ctx: _SyncContext, fs_client: Any) -> int:
     if ctx.all_history and matched_books_from and matched_books_from <= ctx.end:
         ctx.start = matched_books_from
         if ctx.run_id is not None:
-            with ctx.meta_session_factory() as session:
-                run_row = session.get(SyncRunRecord, ctx.run_id)
-                if run_row is not None:
-                    run_row.from_date = ctx.start.isoformat()
+            run_row = fs_client.get(SyncRunRecord, ctx.run_id)
+            if run_row is not None:
+                run_row.from_date = ctx.start.isoformat()
     return len(rows)
 
 
@@ -1153,7 +1156,7 @@ def _step_trial_balance(ctx: _SyncContext, fs_client: Any) -> int:
     return _derive_trial_balance(ctx, fs_client)
 
 
-def _derive_trial_balance(ctx: _SyncContext, fs_client: Any) -> int:
+def _derive_trial_balance(ctx: _SyncContext, db_session: Session) -> int:
     """Derive lines from synced ledgers + voucher entries when Tally gives none.
 
     Uses integer paise arithmetic throughout so there is no float drift.
@@ -1162,28 +1165,27 @@ def _derive_trial_balance(ctx: _SyncContext, fs_client: Any) -> int:
     start_iso = ctx.start.isoformat()
     end_iso = ctx.end.isoformat()
 
-    # Existing lines for this exact period (single-field Firestore filter +
-    # Python check on period_to avoids a composite index). They are upserted
-    # in place (unchanged lines cost no write) and only stale ones are deleted.
-    existing_lines = {
-        snap.id: snap.reference
-        for snap in fs_client.collection(t.TRIAL_BALANCE_LINES)
-        .where(filter=FieldFilter("period_from", "==", start_iso))
-        .stream()
-        if (snap.to_dict() or {}).get("period_to") == end_iso
-    }
-    g.charge("reads", len(existing_lines))
+    existing_ids = set(
+        db_session.scalars(
+            select(TallyDocRecord.id).where(
+                TallyDocRecord.collection == t.TRIAL_BALANCE_LINES,
+                TallyDocRecord.period_from == start_iso,
+                TallyDocRecord.period_to == end_iso,
+            )
+        ).all()
+    )
 
     # Accumulate voucher movements inside the sync window using integer paise.
     movements: dict[str, dict[str, Any]] = {}
-    voucher_query = (
-        fs_client.collection(t.VOUCHERS)
-        .where(filter=FieldFilter("voucher_date", ">=", start_iso))
-        .where(filter=FieldFilter("voucher_date", "<=", end_iso))
-    )
-    for snap in voucher_query.stream():
-        voucher_doc = snap.to_dict() or {}
-        for entry in voucher_doc.get("entries") or []:
+    voucher_docs = db_session.scalars(
+        select(TallyDocRecord.data).where(
+            TallyDocRecord.collection == t.VOUCHERS,
+            TallyDocRecord.voucher_date >= start_iso,
+            TallyDocRecord.voucher_date <= end_iso,
+        )
+    ).all()
+    for voucher_doc in voucher_docs:
+        for entry in (voucher_doc or {}).get("entries") or []:
             ledger_name = str(entry.get("ledger_name") or "")
             key = ledger_name.strip().casefold()
             if not key:
@@ -1205,8 +1207,13 @@ def _derive_trial_balance(ctx: _SyncContext, fs_client: Any) -> int:
     items: list[tuple[str, dict[str, Any]]] = []
     seen: set[str] = set()
 
-    for snap in fs_client.collection(t.LEDGERS).stream():
-        ledger = snap.to_dict() or {}
+    ledger_rows = db_session.execute(
+        select(TallyDocRecord.id, TallyDocRecord.data).where(
+            TallyDocRecord.collection == t.LEDGERS
+        )
+    ).all()
+    for doc_id_row, ledger_raw in ledger_rows:
+        ledger = ledger_raw or {}
         name = str(ledger.get("name") or "")
         key = name.strip().casefold()
         seen.add(key)
@@ -1222,7 +1229,7 @@ def _derive_trial_balance(ctx: _SyncContext, fs_client: Any) -> int:
             continue
 
         closing_paise = opening_paise + debit_paise - credit_paise
-        ext = str(ledger.get("external_id") or snap.id)
+        ext = str(ledger.get("external_id") or doc_id_row)
         doc_id = t.trial_balance_doc_id(start_iso, end_iso, ext)
         items.append(
             (
@@ -1283,15 +1290,21 @@ def _derive_trial_balance(ctx: _SyncContext, fs_client: Any) -> int:
         )
 
     upsert_docs_batch(
-        fs_client,
+        db_session,
         t.TRIAL_BALANCE_LINES,
         items,
         doc_id_fn=lambda doc_id: doc_id,
     )
     new_ids = {doc_id for doc_id, _ in items}
-    stale = [ref for doc_id, ref in existing_lines.items() if doc_id not in new_ids]
+    stale = [doc_id for doc_id in existing_ids if doc_id not in new_ids]
     if stale:
-        delete_docs_batch(fs_client, stale)
+        db_session.execute(
+            delete(TallyDocRecord).where(
+                TallyDocRecord.collection == t.TRIAL_BALANCE_LINES,
+                TallyDocRecord.id.in_(stale),
+            )
+        )
+        db_session.flush()
     return len(items)
 
 
@@ -1323,19 +1336,16 @@ def run_sync(
     run_id: int,
     *,
     tally_cfg: dict,
-    target_client_factory: Callable[[], Any],
     client_factory: Callable[[dict], Any],
     from_date: str | date | None = None,
     to_date: str | date | None = None,
     all_history: bool = False,
     meta_session_factory: Callable = default_session_scope,
 ) -> dict[str, Any]:
-    """Execute one sync run end-to-end and record it in the meta store.
+    """Execute one sync run end-to-end and record it in SQLite (langhar.db).
 
-    ``target_client_factory`` / ``client_factory`` are callables so tests can
-    inject an in-memory fake Firestore client and a fake Tally client; the API
-    wires ``app.services.target_db.make_target_client`` and
-    ``app.tally.client.TallyClient``.
+    ``client_factory`` is a callable so tests can inject a fake Tally client;
+    the API wires ``app.tally.client.TallyClient``.
     """
     start, end = resolve_window(from_date, to_date)
     _NAME_MAPS.clear()  # never trust maps cached by a previous run
@@ -1359,25 +1369,12 @@ def run_sync(
             row.tally_host = _str(tally_cfg.get("host"))
             row.tally_port = int(tally_cfg.get("port", 9000) or 9000)
 
-    fs_client = target_client_factory()
     with _CANCEL_LOCK:
         _ACTIVE_RUNS.add(run_id)
     cancelled = False
     failed_steps: list[str] = []
     critical_error = ""
     try:
-        # Verify Firestore reachability up front so an unreachable emulator/cloud
-        # fails cleanly on step 0 without touching Tally yet.
-        try:
-            fs_client.collection("_langhar_health").document("ping").get(timeout=5)
-        except Exception as err:  # noqa: BLE001 - recorded on the run, not raised
-            message = _friendly_error(err)
-            logger.exception("sync run %s: target Firestore check failed", run_id)
-            recorder.fail_step("connection", f"Target Firestore unavailable: {message}")
-            recorder.skip_remaining([s for s in STEP_NAMES if s != "connection"])
-            recorder.finish_run("failed", error=message)
-            return {"status": "failed", "error": message}
-
         aborted = False
 
         for index, name in enumerate(STEP_NAMES):
@@ -1388,7 +1385,8 @@ def run_sync(
                 break
             recorder.start_step(name)
             try:
-                count = _STEP_FUNCS[name](ctx, fs_client)
+                with meta_session_factory() as db_session:
+                    count = _STEP_FUNCS[name](ctx, db_session)
             except SyncCancelledError:
                 cancelled = True
                 recorder.fail_step(name, "Cancelled by user.")
@@ -1408,8 +1406,6 @@ def run_sync(
         with _CANCEL_LOCK:
             _ACTIVE_RUNS.discard(run_id)
         clear_cancel(run_id)
-        if hasattr(fs_client, "close"):
-            fs_client.close()
 
     if cancelled:
         status, error = "cancelled", "Cancelled by user."

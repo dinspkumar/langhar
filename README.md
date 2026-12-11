@@ -1,51 +1,43 @@
-# Langhar — Tally to Cloud Firestore Sync
+# Langhar — Tally to Local SQLite Sync
 
-Sync data from Tally Prime (HTTP XML API, port 9000) into **Cloud Firestore**
-(local Firestore Emulator for development, or Cloud Firestore in production).
+Sync data from Tally Prime (HTTP XML API, port 9000) into a local **SQLite**
+database (`langhar.db`).
 
 ## Stack
 
 - **Frontend:** Angular 22.2 (`frontend/`, Lexend + Material Symbols, cream/olive palette)
-- **Backend:** FastAPI + `google-cloud-firestore`, local SQLite meta-store (`backend/data/meta.db`)
-  for Tally config and sync-run history. The Tally client uses only the Python
-  standard library (`urllib` + `xml.etree`).
-- **Firebase / Firestore:** `firebase.json`, `firestore.rules` (locked down for backend-only
-  server SDK access), and `firestore.indexes.json`.
+- **Backend:** FastAPI + SQLAlchemy (`backend/data/langhar.db` in dev,
+  `%LOCALAPPDATA%\Langhar\langhar.db` in the packaged Windows app) for Tally config,
+  sync-run history, and synced Tally accounting/inventory data. The Tally client uses
+  only the Python standard library (`urllib` + `xml.etree`).
 
 ## Run (development)
 
-One command starts the local Firestore Emulator (`:8080`), FastAPI backend (`:8000`),
-and Angular frontend (`:4200`), installing dependencies first if missing:
+One command starts the FastAPI backend (`:8000`) and Angular frontend (`:4200`),
+installing dependencies first if missing:
 
 ```bash
-./start.sh             # emulator + backend + frontend; Ctrl+C stops all
+./start.sh             # backend + frontend; Ctrl+C stops all
 NO_OPEN=1 ./start.sh   # same, without opening the browser
-./stop.sh              # stop all servers from any terminal
+./stop.sh              # stop both servers from any terminal
 ```
 
-- Emulator data persists across restarts in `backend/data/firestore-emulator/`.
-- Logs go to `/tmp/langhar/emulator.log`, `/tmp/langhar/backend.log`, and `/tmp/langhar/frontend.log`.
-- Prerequisites: Python 3.12, Node 22/24/26+, and Java (for the local Firestore Emulator).
+- SQLite data persists in `backend/data/langhar.db`.
+- Logs go to `/tmp/langhar/backend.log` and `/tmp/langhar/frontend.log`.
+- Prerequisites: Python 3.12 and Node 22/24/26+.
 
 Manual equivalent:
 
-1. Firestore Emulator:
-
-   ```bash
-   npx -y firebase-tools@latest emulators:start --only firestore --project demo-langhar
-   ```
-
-2. Backend (Python 3.12):
+1. Backend (Python 3.12):
 
    ```bash
    cd backend
    python3.12 -m venv .venv
    .venv/bin/pip install -e ".[dev]"
-   FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 FIREBASE_PROJECT_ID=demo-langhar \
-     .venv/bin/uvicorn app.main:app --reload --port 8000
+   .venv/bin/uvicorn app.main:app --reload --port 8000
    ```
 
-3. Frontend (Node 22/24/26+):
+2. Frontend (Node 22/24/26+):
 
    ```bash
    cd frontend
@@ -55,8 +47,7 @@ Manual equivalent:
 
 Open `http://localhost:4200` (lands on **Vouchers & invoices**):
 
-1. **Settings → Connections (`/settings?tab=connections`):** Inspect the active Firestore target
-   (Local Emulator or Cloud Firestore) and click **Test connection**, then enter the Tally Prime
+1. **Settings → Connections (`/settings?tab=connections`):** Enter the Tally Prime
    host/port (port 9000; Tally Server mode enabled) and optionally the expected company name,
    **Test connection**, and **Save connection**.
 2. **Settings → Invoice profile (`/settings?tab=invoice`):** Configure company billing details
@@ -70,23 +61,19 @@ Open `http://localhost:4200` (lands on **Vouchers & invoices**):
 Single-server mode: after `npm run build` in `frontend/`, FastAPI serves the
 built Angular app at `http://127.0.0.1:8000/` as well.
 
-## Configuration (Local Emulator vs. Cloud Firestore)
+## Configuration
 
-See `backend/.env.example`. Configuration is driven by environment variables / ADC:
+See `backend/.env.example`. Configuration is driven by environment variables:
 
-- **Local Emulator (default in `./start.sh`):**
-  - `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080`
-  - `FIREBASE_PROJECT_ID=demo-langhar`
-- **Cloud Firestore:**
-  - Unset `FIRESTORE_EMULATOR_HOST` (or set `USE_CLOUD_FIRESTORE=1` when using `./start.sh`)
-  - Set `FIREBASE_PROJECT_ID=<your-project-id>` (and `FIRESTORE_DATABASE_ID` if non-default)
-  - Provide `GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json` or Application Default Credentials.
+- `LANGHAR_DATA_DIR`: override the writable data/logs directory (default: `backend/data` in dev).
+- `LANGHAR_DB_PATH`: override the SQLite database path (default: `<data_dir>/langhar.db`).
+- `CORS_ORIGINS`: comma-separated allowed browser origins (default: `http://localhost:4200,http://127.0.0.1:4200`).
 
 ## Data & Precision Conventions
 
-- Collections: `companies`, `ledger_groups`, `ledgers`, `stock_groups`, `units`,
-  `stock_items`, `godowns`, `vouchers` (embedding `entries` and `inventory_entries`),
-  and `trial_balance_lines`.
+- Entity types stored in SQLite (`tally_docs`): `companies`, `ledger_groups`, `ledgers`,
+  `stock_groups`, `units`, `stock_items`, `godowns`, `vouchers` (embedding `entries` and
+  `inventory_entries`), and `trial_balance_lines`.
 - Money amounts are signed (**positive = Dr, negative = Cr**) and stored as both exact
   decimal strings (e.g. `"1250.50"`) and integer minor units (`*_paise` / `*_milli`)
   so arithmetic never drifts due to floating-point rounding.

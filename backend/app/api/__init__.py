@@ -3,7 +3,6 @@
 from fastapi import APIRouter
 
 from app.api import (
-    config,
     documents,
     export_import,
     health,
@@ -16,7 +15,6 @@ from app.api import (
 
 api_router = APIRouter()
 api_router.include_router(health.router)
-api_router.include_router(config.router)
 api_router.include_router(tally_config.router)
 api_router.include_router(settings.router)
 api_router.include_router(sync.router)

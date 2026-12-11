@@ -1,26 +1,19 @@
 #!/usr/bin/env bash
-# Langhar — start Firestore emulator (local dev), backend (:8000) + frontend (:4200).
+# Langhar — start backend (:8000) + frontend (:4200) using local SQLite (langhar.db).
 #
 # Usage:
-#   ./start.sh             start emulator + backend + frontend (Ctrl+C stops all)
+#   ./start.sh             start backend + frontend (Ctrl+C stops all)
 #   NO_OPEN=1 ./start.sh   start without opening the browser
 #
-# Cloud mode: if GOOGLE_APPLICATION_CREDENTIALS or USE_CLOUD_FIRESTORE=1 is set
-# (and FIRESTORE_EMULATOR_HOST is unset), the local emulator is skipped.
-#
-# Logs: /tmp/langhar/emulator.log, /tmp/langhar/backend.log, /tmp/langhar/frontend.log
+# Logs: /tmp/langhar/backend.log, /tmp/langhar/frontend.log
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND_DIR="$ROOT/backend"
 FRONTEND_DIR="$ROOT/frontend"
 LOG_DIR="${LOG_DIR:-/tmp/langhar}"
-EMULATOR_LOG="$LOG_DIR/emulator.log"
 BACKEND_LOG="$LOG_DIR/backend.log"
 FRONTEND_LOG="$LOG_DIR/frontend.log"
-EMULATOR_DATA_DIR="${FIRESTORE_EMULATOR_DATA_DIR:-$BACKEND_DIR/data/firestore-emulator}"
-EMULATOR_HOST_PORT="${FIRESTORE_EMULATOR_HOST:-127.0.0.1:8080}"
-EMULATOR_URL="http://${EMULATOR_HOST_PORT}"
 BACKEND_HEALTH_URL="http://127.0.0.1:8000/api/health"
 FRONTEND_URL="http://localhost:4200"
 
@@ -43,10 +36,6 @@ port_in_use() {
     lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
 }
 
-emulator_healthy() {
-    curl -s -o /dev/null "$EMULATOR_URL" >/dev/null 2>&1
-}
-
 backend_healthy() {
     curl -fsS "$BACKEND_HEALTH_URL" >/dev/null 2>&1
 }
@@ -65,26 +54,15 @@ wait_for() { # description url attempts interval check_fn [pid]
         fi
         if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
             echo "ERROR: $desc exited early. Last log lines:" >&2
-            tail -n 30 "$EMULATOR_LOG" "$BACKEND_LOG" "$FRONTEND_LOG" >&2 2>/dev/null || true
+            tail -n 30 "$BACKEND_LOG" "$FRONTEND_LOG" >&2 2>/dev/null || true
             return 1
         fi
         sleep "$interval"
     done
     echo "ERROR: $desc did not come up. Last log lines:" >&2
-    tail -n 30 "$EMULATOR_LOG" "$BACKEND_LOG" "$FRONTEND_LOG" >&2 2>/dev/null || true
+    tail -n 30 "$BACKEND_LOG" "$FRONTEND_LOG" >&2 2>/dev/null || true
     return 1
 }
-
-# --- Firestore mode (local emulator by default) -----------------------------
-USE_EMULATOR=0
-if [ -n "${FIRESTORE_EMULATOR_HOST:-}" ]; then
-    USE_EMULATOR=1
-elif [ -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" ] && [ "${USE_CLOUD_FIRESTORE:-0}" != "1" ]; then
-    USE_EMULATOR=1
-    export FIRESTORE_EMULATOR_HOST="127.0.0.1:8080"
-    export FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID:-demo-langhar}"
-fi
-export FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID:-demo-langhar}"
 
 # --- Already running? -------------------------------------------------------
 if backend_healthy && frontend_ok; then
@@ -121,40 +99,6 @@ if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
     (cd "$FRONTEND_DIR" && npm install)
 fi
 
-# --- Start Firestore Emulator (when in emulator mode and not already up) ----
-if [ "$USE_EMULATOR" -eq 1 ]; then
-    EMULATOR_PORT="${FIRESTORE_EMULATOR_HOST##*:}"
-    if port_in_use "$EMULATOR_PORT"; then
-        echo "Using existing Firestore emulator on $FIRESTORE_EMULATOR_HOST."
-    else
-        for jdk_bin in /opt/homebrew/opt/openjdk/bin /usr/local/opt/openjdk/bin; do
-            if [ -x "$jdk_bin/java" ]; then
-                export PATH="$jdk_bin:$PATH"
-                break
-            fi
-        done
-        if ! java -version >/dev/null 2>&1; then
-            echo "ERROR: A Java runtime (JDK 11+) is required for the local Firestore emulator." >&2
-            echo "Install it on macOS with: brew install openjdk" >&2
-            exit 1
-        fi
-        mkdir -p "$(dirname "$EMULATOR_DATA_DIR")"
-        FIREBASE_CMD=(npx -y firebase-tools@latest)
-        if command -v firebase >/dev/null 2>&1; then
-            FIREBASE_CMD=(firebase)
-        fi
-        EMU_ARGS=(emulators:start --only firestore --project "$FIREBASE_PROJECT_ID" --export-on-exit "$EMULATOR_DATA_DIR")
-        if [ -f "$EMULATOR_DATA_DIR/firebase-export-metadata.json" ]; then
-            EMU_ARGS+=(--import "$EMULATOR_DATA_DIR")
-        fi
-        echo "Starting Firestore emulator on $FIRESTORE_EMULATOR_HOST (project: $FIREBASE_PROJECT_ID, log: $EMULATOR_LOG)"
-        (cd "$ROOT" && exec "${FIREBASE_CMD[@]}" "${EMU_ARGS[@]}") >"$EMULATOR_LOG" 2>&1 &
-        EMU_PID=$!
-        PIDS+=($EMU_PID)
-        wait_for "Firestore emulator" "$EMULATOR_URL" 120 1 emulator_healthy "$EMU_PID" || exit 1
-    fi
-fi
-
 # --- Start servers -----------------------------------------------------------
 # Note: use uvicorn directly; the `fastapi dev` CLI needs fastapi[standard],
 # which is not in pyproject.toml.
@@ -180,9 +124,6 @@ echo ""
 echo "Langhar is running:"
 echo "  Frontend:  $FRONTEND_URL"
 echo "  Backend:   http://127.0.0.1:8000  (docs: http://127.0.0.1:8000/docs)"
-if [ "$USE_EMULATOR" -eq 1 ]; then
-    echo "  Firestore: http://$FIRESTORE_EMULATOR_HOST (Emulator UI: http://127.0.0.1:4000, project: $FIREBASE_PROJECT_ID)"
-fi
 echo "Press Ctrl+C to stop all servers."
 echo ""
 

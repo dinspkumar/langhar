@@ -1,4 +1,4 @@
-"""Read APIs for synced Tally data stored in Cloud Firestore."""
+"""Read APIs for synced Tally data stored in SQLite (langhar.db)."""
 
 from __future__ import annotations
 
@@ -8,21 +8,15 @@ import threading
 import time
 
 from fastapi import APIRouter, HTTPException, Query
-from google.cloud.firestore_v1.base_query import FieldFilter
-from sqlalchemy import desc
+from sqlalchemy import desc, func, select
 
+from app.core.config import db_path
 from app.core.meta_db import session_scope
 from app.models import target as t
-from app.models.meta import SyncRunRecord
+from app.models.meta import SyncRunRecord, TallyDocRecord
 from app.services import sync_engine
-from app.services.target_db import get_shared_target_client
 
 router = APIRouter(prefix="/api/tally", tags=["tally-data"])
-
-
-# -- Injectable seam (patched by tests) ------------------------------------
-
-_build_target_client = get_shared_target_client  # cached; never close it
 
 # -- Response cache ----------------------------------------------------------
 # Synced data only changes when documents are written (sync / import / clear),
@@ -40,9 +34,9 @@ def clear_response_cache() -> None:
         _CACHE.clear()
 
 
-def _cached(client: Any, name: str, params: tuple, build) -> Any:
+def _cached(name: str, params: tuple, build) -> Any:
     version = sync_engine.data_version()
-    key = (id(client), name, params)
+    key = (str(db_path()), name, params)
     now = time.monotonic()
     with _CACHE_LOCK:
         if _CACHE_STATE["version"] != version:
@@ -56,16 +50,6 @@ def _cached(client: Any, name: str, params: tuple, build) -> Any:
         if _CACHE_STATE["version"] == version:
             _CACHE[key] = (now, value)
     return value
-
-
-def _require_client():
-    client = _build_target_client()
-    if client is None:
-        raise HTTPException(
-            status_code=422,
-            detail="Target Firestore is not configured.",
-        )
-    return client
 
 
 # -- Helpers -----------------------------------------------------------------
@@ -185,63 +169,26 @@ def _company_out(doc_id: str, doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _stream_docs(
-    client: Any,
+def _load_docs(
+    session: Any,
     collection_name: str,
     *,
-    fields: list[str] | None = None,
-    filters: list[FieldFilter] | None = None,
+    filters: list[Any] | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Stream a collection, optionally filtered/projected server-side.
-
-    ``fields`` projects only the named fields (e.g. skips the large
-    ``raw_payload``); ``filters`` are pushed into the Firestore query.
-    """
+    """Load documents for ``collection_name`` from SQLite."""
     try:
-        query: Any = client.collection(collection_name)
+        stmt = select(TallyDocRecord.id, TallyDocRecord.data).where(
+            TallyDocRecord.collection == collection_name
+        )
         for flt in filters or []:
-            query = query.where(filter=flt)
-        if fields:
-            query = query.select(fields)
-        return [(snap.id, snap.to_dict() or {}) for snap in query.stream()]
+            stmt = stmt.where(flt)
+        rows = session.execute(stmt).all()
+        return [(doc_id, doc or {}) for doc_id, doc in rows]
     except Exception as err:  # noqa: BLE001
         raise HTTPException(
             status_code=503,
-            detail=f"Could not read {collection_name} from Firestore: {err}",
+            detail=f"Could not read {collection_name} from SQLite: {err}",
         ) from err
-
-
-def _count_docs(client: Any, collection_name: str) -> int:
-    """Document count via a server-side aggregation (not one read per doc)."""
-    try:
-        result = client.collection(collection_name).count().get()
-        return int(result[0][0].value)
-    except Exception:  # noqa: BLE001 - fall back for clients without aggregation
-        return sum(1 for _ in client.collection(collection_name).select([]).stream())
-
-
-_VOUCHER_FIELDS = [
-    "external_id", "guid", "voucher_number", "voucher_type", "voucher_date",
-    "vehicle_number", "party_ledger_name", "party_name", "party_state",
-    "place_of_supply", "party_gstin", "narration", "reference",
-    "total_amount", "total_amount_paise", "entries", "inventory_entries",
-]  # fmt: skip
-_LEDGER_FIELDS = [
-    "external_id", "guid", "name", "parent_name", "opening_balance",
-    "opening_balance_paise", "gstin", "gst_registration_type", "pan",
-    "mailing_name", "address", "state", "country", "pincode", "email",
-    "phone", "is_active",
-]  # fmt: skip
-_STOCK_ITEM_FIELDS = [
-    "external_id", "guid", "name", "parent_name", "base_unit", "hsn_code",
-    "opening_quantity", "opening_quantity_milli", "opening_quantity_raw",
-    "opening_rate", "opening_rate_paise", "opening_value", "opening_value_paise",
-]  # fmt: skip
-_TB_FIELDS = [
-    "external_id", "period_from", "period_to", "ledger_name", "group_name",
-    "opening_balance", "opening_balance_paise", "debit", "debit_paise",
-    "credit", "credit_paise", "closing_balance", "closing_balance_paise", "source",
-]  # fmt: skip
 
 
 # -- Endpoints ----------------------------------------------------------------
@@ -249,23 +196,33 @@ _TB_FIELDS = [
 
 @router.get("/overview")
 def get_overview() -> dict[str, Any]:
-    client = _require_client()
-    base = _cached(client, "overview", (), lambda: _build_overview(client))
+    base = _cached("overview", (), _build_overview)
     return {**base, "last_run": _last_run()}
 
 
-def _build_overview(client: Any) -> dict[str, Any]:
+def _build_overview() -> dict[str, Any]:
     try:
-        counts = {name: _count_docs(client, name) for name in t.TARGET_COLLECTIONS}
-        companies = [
-            _company_out(snap.id, snap.to_dict() or {})
-            for snap in client.collection(t.COMPANIES).stream()
-        ]
-        companies.sort(key=lambda c: c["name"].casefold())
+        with session_scope() as session:
+            raw_counts = dict(
+                session.execute(
+                    select(TallyDocRecord.collection, func.count())
+                    .group_by(TallyDocRecord.collection)
+                ).all()
+            )
+            counts = {
+                name: int(raw_counts.get(name, 0)) for name in t.TARGET_COLLECTIONS
+            }
+            companies = [
+                _company_out(doc_id, doc)
+                for doc_id, doc in _load_docs(session, t.COMPANIES)
+            ]
+            companies.sort(key=lambda c: c["name"].casefold())
+    except HTTPException:
+        raise
     except Exception as err:  # noqa: BLE001
         raise HTTPException(
             status_code=503,
-            detail=f"Could not read Tally overview from Firestore: {err}",
+            detail=f"Could not read Tally overview from SQLite: {err}",
         ) from err
     return {"counts": counts, "companies": companies}
 
@@ -296,30 +253,27 @@ def list_vouchers(
     to_date: Optional[str] = Query(default=None),
     voucher_type: Optional[str] = Query(default=None),
 ) -> dict[str, Any]:
-    client = _require_client()
     return _cached(
-        client,
         "vouchers",
         (from_date, to_date, voucher_type),
-        lambda: _build_vouchers(client, from_date, to_date, voucher_type),
+        lambda: _build_vouchers(from_date, to_date, voucher_type),
     )
 
 
 def _build_vouchers(
-    client: Any,
     from_date: Optional[str],
     to_date: Optional[str],
     voucher_type: Optional[str],
 ) -> dict[str, Any]:
-    # Date window is pushed into the Firestore query (single-field range, no
-    # composite index); ``raw_payload`` etc. are excluded via projection.
+    # Date window is pushed into SQLite via indexed voucher_date;
     # ``voucher_types`` is derived from the date window, before the type filter.
-    filters: list[FieldFilter] = []
+    filters: list[Any] = []
     if from_date:
-        filters.append(FieldFilter("voucher_date", ">=", from_date))
+        filters.append(TallyDocRecord.voucher_date >= from_date)
     if to_date:
-        filters.append(FieldFilter("voucher_date", "<=", to_date))
-    raw_docs = _stream_docs(client, t.VOUCHERS, fields=_VOUCHER_FIELDS, filters=filters)
+        filters.append(TallyDocRecord.voucher_date <= to_date)
+    with session_scope() as session:
+        raw_docs = _load_docs(session, t.VOUCHERS, filters=filters)
 
     voucher_types: set[str] = set()
     vouchers: list[dict[str, Any]] = []
@@ -348,12 +302,12 @@ def _build_vouchers(
 
 @router.get("/ledgers")
 def list_ledgers() -> dict[str, Any]:
-    client = _require_client()
-    return _cached(client, "ledgers", (), lambda: _build_ledgers(client))
+    return _cached("ledgers", (), _build_ledgers)
 
 
-def _build_ledgers(client: Any) -> dict[str, Any]:
-    raw_docs = _stream_docs(client, t.LEDGERS, fields=_LEDGER_FIELDS)
+def _build_ledgers() -> dict[str, Any]:
+    with session_scope() as session:
+        raw_docs = _load_docs(session, t.LEDGERS)
 
     groups: set[str] = set()
     ledgers = []
@@ -392,12 +346,12 @@ def _build_ledgers(client: Any) -> dict[str, Any]:
 
 @router.get("/stock-items")
 def list_stock_items() -> dict[str, Any]:
-    client = _require_client()
-    return _cached(client, "stock_items", (), lambda: _build_stock_items(client))
+    return _cached("stock_items", (), _build_stock_items)
 
 
-def _build_stock_items(client: Any) -> dict[str, Any]:
-    raw_docs = _stream_docs(client, t.STOCK_ITEMS, fields=_STOCK_ITEM_FIELDS)
+def _build_stock_items() -> dict[str, Any]:
+    with session_scope() as session:
+        raw_docs = _load_docs(session, t.STOCK_ITEMS)
 
     groups: set[str] = set()
     items = []
@@ -433,19 +387,18 @@ def list_trial_balance(
     period_from: Optional[str] = Query(default=None),
     period_to: Optional[str] = Query(default=None),
 ) -> dict[str, Any]:
-    client = _require_client()
     return _cached(
-        client,
         "trial_balance",
         (period_from, period_to),
-        lambda: _build_trial_balance(client, period_from, period_to),
+        lambda: _build_trial_balance(period_from, period_to),
     )
 
 
 def _build_trial_balance(
-    client: Any, period_from: Optional[str], period_to: Optional[str]
+    period_from: Optional[str], period_to: Optional[str]
 ) -> dict[str, Any]:
-    raw_docs = _stream_docs(client, t.TRIAL_BALANCE_LINES, fields=_TB_FIELDS)
+    with session_scope() as session:
+        raw_docs = _load_docs(session, t.TRIAL_BALANCE_LINES)
 
     periods_set: set[tuple[str, str]] = set()
     all_lines = []
@@ -510,48 +463,48 @@ def _build_trial_balance(
 
 @router.get("/masters")
 def list_masters() -> dict[str, Any]:
-    client = _require_client()
-    return _cached(client, "masters", (), lambda: _build_masters(client))
+    return _cached("masters", (), _build_masters)
 
 
-def _build_masters(client: Any) -> dict[str, Any]:
-    companies = [
-        _company_out(doc_id, doc)
-        for doc_id, doc in _stream_docs(client, t.COMPANIES)
-    ]
-    ledger_groups = [
-        {
-            "external_id": str(doc.get("external_id") or doc_id),
-            "name": str(doc.get("name") or ""),
-            "parent_name": str(doc.get("parent_name") or ""),
-        }
-        for doc_id, doc in _stream_docs(client, t.LEDGER_GROUPS)
-    ]
-    stock_groups = [
-        {
-            "external_id": str(doc.get("external_id") or doc_id),
-            "name": str(doc.get("name") or ""),
-            "parent_name": str(doc.get("parent_name") or ""),
-        }
-        for doc_id, doc in _stream_docs(client, t.STOCK_GROUPS)
-    ]
-    units = [
-        {
-            "external_id": str(doc.get("external_id") or doc_id),
-            "name": str(doc.get("name") or ""),
-            "symbol": str(doc.get("symbol") or ""),
-            "is_base_unit": bool(doc.get("is_base_unit", False)),
-        }
-        for doc_id, doc in _stream_docs(client, t.UNITS)
-    ]
-    godowns = [
-        {
-            "external_id": str(doc.get("external_id") or doc_id),
-            "name": str(doc.get("name") or ""),
-            "parent_name": str(doc.get("parent_name") or ""),
-        }
-        for doc_id, doc in _stream_docs(client, t.GODOWNS)
-    ]
+def _build_masters() -> dict[str, Any]:
+    with session_scope() as session:
+        companies = [
+            _company_out(doc_id, doc)
+            for doc_id, doc in _load_docs(session, t.COMPANIES)
+        ]
+        ledger_groups = [
+            {
+                "external_id": str(doc.get("external_id") or doc_id),
+                "name": str(doc.get("name") or ""),
+                "parent_name": str(doc.get("parent_name") or ""),
+            }
+            for doc_id, doc in _load_docs(session, t.LEDGER_GROUPS)
+        ]
+        stock_groups = [
+            {
+                "external_id": str(doc.get("external_id") or doc_id),
+                "name": str(doc.get("name") or ""),
+                "parent_name": str(doc.get("parent_name") or ""),
+            }
+            for doc_id, doc in _load_docs(session, t.STOCK_GROUPS)
+        ]
+        units = [
+            {
+                "external_id": str(doc.get("external_id") or doc_id),
+                "name": str(doc.get("name") or ""),
+                "symbol": str(doc.get("symbol") or ""),
+                "is_base_unit": bool(doc.get("is_base_unit", False)),
+            }
+            for doc_id, doc in _load_docs(session, t.UNITS)
+        ]
+        godowns = [
+            {
+                "external_id": str(doc.get("external_id") or doc_id),
+                "name": str(doc.get("name") or ""),
+                "parent_name": str(doc.get("parent_name") or ""),
+            }
+            for doc_id, doc in _load_docs(session, t.GODOWNS)
+        ]
 
     for collection in (companies, ledger_groups, stock_groups, units, godowns):
         collection.sort(key=lambda row: row["name"].casefold())
@@ -566,7 +519,7 @@ def _build_masters(client: Any) -> dict[str, Any]:
 
 
 @router.delete("/data")
-def clear_firestore_data() -> dict[str, Any]:
+def clear_tally_data() -> dict[str, Any]:
     with session_scope() as session:
         running = (
             session.query(SyncRunRecord)
@@ -576,11 +529,9 @@ def clear_firestore_data() -> dict[str, Any]:
         if running is not None:
             raise HTTPException(
                 status_code=409,
-                detail=f"Cannot clear Firestore data while sync run #{running.id} is in progress.",
+                detail=f"Cannot clear Tally data while sync run #{running.id} is in progress.",
             )
-
-    client = _require_client()
-    counts = sync_engine.clear_target_data(client)
+        counts = sync_engine.clear_target_data(session)
 
     return {
         "cleared": True,

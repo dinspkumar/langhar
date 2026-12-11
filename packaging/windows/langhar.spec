@@ -3,7 +3,7 @@
 
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 REPO_ROOT = Path(SPECPATH).resolve().parents[1]
 BACKEND_DIR = REPO_ROOT / "backend"
@@ -21,7 +21,6 @@ datas = [
     (str(FRONTEND_DIST), "frontend_dist"),
     (str(BACKEND_ASSETS), "assets"),
 ]
-datas += collect_data_files("grpc")
 binaries = []
 
 hiddenimports = [
@@ -39,12 +38,6 @@ hiddenimports = [
     "uvicorn.protocols.websockets.auto",
     "uvicorn.lifespan",
     "uvicorn.lifespan.on",
-    "google.cloud.firestore",
-    "google.cloud.firestore_v1",
-    "google.api_core",
-    "google.auth",
-    "google.protobuf",
-    "grpc",
     "reportlab.pdfbase._fontdata",
     "webview.platforms.edgechromium",
 ]
@@ -54,8 +47,6 @@ for pkg in (
     "starlette",
     "sqlalchemy",
     "reportlab",
-    "google.cloud.firestore",
-    "grpc",
 ):
     hiddenimports.extend(collect_submodules(pkg))
 

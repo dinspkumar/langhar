@@ -5,13 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "langhar-backend"
 version = "0.1.0"
-description = "Langhar backend: sync Tally Prime data into Cloud Firestore"
+description = "Langhar backend: sync Tally Prime data into SQLite"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi",
     "uvicorn[standard]",
     "sqlalchemy>=2.0",
-    "google-cloud-firestore>=2.16",
     "python-multipart",
     "reportlab>=5.1",
 ]

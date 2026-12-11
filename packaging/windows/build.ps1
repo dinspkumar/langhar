@@ -6,13 +6,11 @@
     1. Builds the Angular frontend (npm ci && npm run build).
     2. Creates/updates a Python virtual environment and installs backend[packaging].
     3. Runs PyInstaller on packaging/windows/langhar.spec (--onedir) to produce dist/langhar/.
-    4. Optionally bundles the portable Firebase runtime (-BundleFirebase).
-    5. Compiles packaging/windows/installer.iss with Inno Setup 6 to produce dist/langhar-windows-x64-setup.exe.
-    6. Optionally packages dist/langhar/ into dist/langhar-windows-x64.zip (-Zip).
+    4. Compiles packaging/windows/installer.iss with Inno Setup 6 to produce dist/langhar-windows-x64-setup.exe.
+    5. Optionally packages dist/langhar/ into dist/langhar-windows-x64.zip (-Zip).
 
 .EXAMPLE
     .\packaging\windows\build.ps1
-    .\packaging\windows\build.ps1 -BundleFirebase
     .\packaging\windows\build.ps1 -SkipInstaller -Zip
 #>
 
@@ -21,7 +19,6 @@ param(
     [string]$Python = "python",
     [string]$AppVersion = "0.1.0",
     [switch]$SkipFrontend,
-    [switch]$BundleFirebase,
     [switch]$SkipInstaller,
     [switch]$Zip
 )
@@ -108,13 +105,6 @@ if (-not (Test-Path $ExePath)) {
 }
 
 Write-Host "`nPyInstaller bundle succeeded: $BundleDir" -ForegroundColor Green
-
-if ($BundleFirebase) {
-    Write-Host "`n[3.5/4] Bundling portable Firebase runtime..." -ForegroundColor Cyan
-    $BundleFirebaseScript = Join-Path $PSScriptRoot "bundle-firebase.ps1"
-    & $BundleFirebaseScript
-    Assert-LastExitCode "bundle-firebase.ps1"
-}
 
 if (-not $SkipInstaller) {
     Write-Host "`n[4/4] Building Inno Setup installer..." -ForegroundColor Cyan

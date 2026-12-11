@@ -5,7 +5,6 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { EMPTY, Subscription, catchError, filter, interval, switchMap, takeWhile } from 'rxjs';
 import { SyncRun } from '../../core/models/sync.model';
-import { DbConfigService } from '../../core/services/db-config.service';
 import { SyncService } from '../../core/services/sync.service';
 import { TallyConfigService } from '../../core/services/tally-config.service';
 import { extractApiErrorMessage } from '../../core/utils/api-error';
@@ -37,7 +36,6 @@ function financialYearStartISO(today = new Date()): string {
   templateUrl: './sync-page.html',
 })
 export class SyncPage {
-  readonly dbConfigService = inject(DbConfigService);
   readonly tallyConfigService = inject(TallyConfigService);
   private readonly syncService = inject(SyncService);
   private readonly route = inject(ActivatedRoute);
@@ -62,7 +60,6 @@ export class SyncPage {
 
   readonly canStart = computed(
     () =>
-      this.dbConfigService.isConfigured() &&
       this.tallyConfigService.isConfigured() &&
       !this.isRunning() &&
       !this.starting() &&
@@ -72,8 +69,6 @@ export class SyncPage {
   readonly blockedHint = computed<string | null>(() => {
     if (this.isRunning()) return 'A sync run is already in progress.';
     if (this.starting()) return 'Starting the sync run…';
-    if (!this.dbConfigService.isConfigured())
-      return 'Configure the Firestore target environment in Settings first.';
     if (!this.tallyConfigService.isConfigured())
       return 'Configure the Tally Prime connection in Settings first.';
     if (!this.windowValid()) return 'The start date must be on or before the end date.';
@@ -91,10 +86,6 @@ export class SyncPage {
       }
     });
 
-    this.dbConfigService
-      .ensureLoaded()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({ error: () => {} });
     this.tallyConfigService
       .ensureLoaded()
       .pipe(takeUntilDestroyed(this.destroyRef))

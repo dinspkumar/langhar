@@ -4,7 +4,7 @@
       <img src="assets/langhar-logo.jpg" alt="" class="brand-logo-img" />
       <span class="brand-text-group">
         <strong class="brand-title">LANGHAR</strong>
-        <span class="brand-subtitle">Tally · Firestore</span>
+        <span class="brand-subtitle">Tally · SQLite</span>
       </span>
     </a>
 
@@ -55,26 +55,10 @@
     </nav>
 
     <div class="sidebar-footer">
-      <a
-        class="sidebar-health"
-        [class.health-online]="dbConfigService.isConfigured()"
-        [routerLink]="['/settings']"
-        [queryParams]="{ tab: 'connections' }"
-        aria-live="polite"
-      >
+      <div class="sidebar-health health-online" aria-live="polite">
         <span class="header-health-dot" aria-hidden="true"></span>
-        <span class="sidebar-health-text">
-          @if (dbConfigService.config(); as config) {
-            @if (config.configured) {
-              {{ config.mode === 'emulator' ? 'Emulator' : 'Firestore' }} · {{ config.project_id }}
-            } @else {
-              Firestore not configured
-            }
-          } @else {
-            Checking Firestore…
-          }
-        </span>
-      </a>
+        <span class="sidebar-health-text">Local SQLite</span>
+      </div>
       <a
         class="sidebar-health"
         [class.health-online]="tallyConfigService.isConfigured()"

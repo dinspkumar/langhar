@@ -15,13 +15,14 @@ def test_dev_mode_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delattr(sys, "frozen", raising=False)
     monkeypatch.delattr(sys, "_MEIPASS", raising=False)
     monkeypatch.delenv("LANGHAR_DATA_DIR", raising=False)
+    monkeypatch.delenv("LANGHAR_DB_PATH", raising=False)
     monkeypatch.delenv("META_DB_PATH", raising=False)
     monkeypatch.delenv("LANGHAR_FRONTEND_DIST", raising=False)
 
     assert config.is_frozen() is False
     assert config.bundle_dir() == Path(__file__).resolve().parents[1]
     assert config.data_dir() == config.bundle_dir() / "data"
-    assert config.meta_db_path() == config.bundle_dir() / "data" / "meta.db"
+    assert config.db_path() == config.bundle_dir() / "data" / "langhar.db"
     assert _resolve_frontend_dist() == (
         Path(__file__).resolve().parents[2] / "frontend" / "dist" / "frontend" / "browser"
     )
@@ -35,23 +36,25 @@ def test_frozen_mode_windows_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("LOCALAPPDATA", str(local_app_data))
     monkeypatch.delenv("LANGHAR_DATA_DIR", raising=False)
+    monkeypatch.delenv("LANGHAR_DB_PATH", raising=False)
     monkeypatch.delenv("META_DB_PATH", raising=False)
     monkeypatch.delenv("LANGHAR_FRONTEND_DIST", raising=False)
 
     assert config.is_frozen() is True
     assert config.bundle_dir() == meipass
     assert config.data_dir() == local_app_data / "Langhar"
-    assert config.meta_db_path() == local_app_data / "Langhar" / "meta.db"
+    assert config.db_path() == local_app_data / "Langhar" / "langhar.db"
     assert _resolve_frontend_dist() == meipass / "frontend_dist"
 
 
 def test_langhar_data_dir_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     custom = tmp_path / "custom-data"
     monkeypatch.setenv("LANGHAR_DATA_DIR", str(custom))
+    monkeypatch.delenv("LANGHAR_DB_PATH", raising=False)
     monkeypatch.delenv("META_DB_PATH", raising=False)
 
     assert config.data_dir() == custom
-    assert config.meta_db_path() == custom / "meta.db"
+    assert config.db_path() == custom / "langhar.db"
 
 
 def test_launcher_parse_args() -> None:

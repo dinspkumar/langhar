@@ -20,7 +20,6 @@ import {
   TrialBalanceLine,
   TrialBalancePeriod,
 } from '../../core/models/tally-data.model';
-import { DbConfigService } from '../../core/services/db-config.service';
 import { TallyDataService } from '../../core/services/tally-data.service';
 import { extractApiErrorMessage } from '../../core/utils/api-error';
 import { formatDateTime } from '../../core/utils/sync-format';
@@ -44,7 +43,6 @@ const TABS: readonly AccountingTab[] = ['trial-balance', 'ledgers', 'stock-items
 })
 export class AccountingPage {
   private readonly tallyDataService = inject(TallyDataService);
-  readonly dbConfigService = inject(DbConfigService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
@@ -93,10 +91,7 @@ export class AccountingPage {
       }
     });
 
-    this.dbConfigService.ensureLoaded().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => this.loadAll(),
-      error: () => this.loadAll(),
-    });
+    this.loadAll();
   }
 
   loadAll(): void {

@@ -34,20 +34,6 @@ jobs:
           }
           catch {}
 
-      - name: Cache portable Firebase runtime
-        id: cache-firebase
-        uses: actions/cache@v4
-        with:
-          path: dist/firebase-runtime
-          key: firebase-runtime-win-x64-${{ hashFiles('packaging/windows/bundle-firebase.ps1') }}
-
-      - name: Bundle portable Firebase runtime
-        if: steps.cache-firebase.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          .\packaging\windows\bundle-firebase.ps1
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -80,19 +66,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --distpath dist --workpath build/pyinstaller packaging/windows/langhar.spec
 
-      - name: Sync Firebase project config into runtime
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $projectDir = Join-Path $PWD "dist\firebase-runtime\project"
-          New-Item -ItemType Directory -Force -Path $projectDir | Out-Null
-          foreach ($file in @("firebase.json", "firestore.rules", "firestore.indexes.json")) {
-            if (Test-Path $file) {
-              Copy-Item -Path $file -Destination (Join-Path $projectDir $file) -Force
-            }
-          }
-
-      - name: Smoke test langhar.exe with local Firebase
+      - name: Smoke test langhar.exe
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -100,12 +74,6 @@ jobs:
           if (-not (Test-Path $exe)) {
             throw "Executable not found at $exe"
           }
-
-          $firebaseRuntime = Join-Path $PWD "dist\firebase-runtime"
-          if (-not (Test-Path $firebaseRuntime)) {
-            throw "Bundled Firebase runtime not found at $firebaseRuntime"
-          }
-          $env:LANGHAR_FIREBASE_RUNTIME = $firebaseRuntime
 
           $helpProc = Start-Process -FilePath $exe -ArgumentList "--help" -Wait -PassThru -NoNewWindow
           if ($helpProc.ExitCode -ne 0) {
@@ -144,18 +112,12 @@ jobs:
               throw "Frontend root returned status $($rootResp.StatusCode)"
             }
 
-            $dbTest = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/api/config/db/test" -ContentType "application/json" -Body "{}" -TimeoutSec 10
-            if (-not $dbTest.ok -or $dbTest.mode -ne "emulator") {
-              throw "Local Firestore emulator smoke test failed: $($dbTest | ConvertTo-Json -Compress)"
-            }
-
-            Write-Host "Smoke test passed: /api/health, /, and local Firestore emulator responded OK."
+            Write-Host "Smoke test passed: /api/health and / responded OK."
           }
           finally {
             if ($proc -and -not $proc.HasExited) {
               Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
             }
-            Get-Process -Name java, node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           }
 
       - name: Build Windows installer (Inno Setup)

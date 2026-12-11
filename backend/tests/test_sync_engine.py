@@ -1,17 +1,13 @@
-"""Sync engine tests (Firestore): fake Tally client + fake Firestore + meta runs."""
+"""Sync engine tests (SQLite): fake Tally client + langhar.db + meta runs."""
 
-import sys
 from decimal import Decimal
-from pathlib import Path
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).parent))
-
-from fake_firestore import FakeFirestoreClient
+from sqlalchemy import select
 
 from app.core.meta_db import session_scope
 from app.models import target as t
-from app.models.meta import SyncRunRecord
+from app.models.meta import SyncRunRecord, TallyDocRecord
 from app.services import sync_engine
 
 
@@ -193,12 +189,11 @@ class FakeTallyClient:
         return list(self.tb_rows)
 
 
-def run_once(fake, fs_client, from_date="2024-01-01", to_date="2024-02-15"):
+def run_once(fake, from_date="2024-01-01", to_date="2024-02-15"):
     run_id = sync_engine.create_run_record(tally_host="localhost", tally_port=9000)
     result = sync_engine.run_sync(
         run_id,
         tally_cfg={"host": "localhost", "port": 9000, "company": "", "timeout_seconds": 5},
-        target_client_factory=lambda: fs_client,
         client_factory=lambda cfg: fake,
         from_date=from_date,
         to_date=to_date,
@@ -209,34 +204,44 @@ def run_once(fake, fs_client, from_date="2024-01-01", to_date="2024-02-15"):
         return result, record.status, steps, dict(record.counts)
 
 
-def _docs_by_name(fs_client: FakeFirestoreClient, col_name: str) -> dict[str, dict]:
-    return {
-        (snap.to_dict() or {})["name"]: snap.to_dict()
-        for snap in fs_client.collection(col_name).stream()
-    }
+def _col_docs(col_name: str) -> list[dict]:
+    with session_scope() as session:
+        rows = session.execute(
+            select(TallyDocRecord.data).where(TallyDocRecord.collection == col_name)
+        ).scalars().all()
+        return [dict(r or {}) for r in rows]
+
+
+def _doc_by_id(col_name: str, doc_id: str) -> dict | None:
+    with session_scope() as session:
+        row = session.get(TallyDocRecord, (col_name, doc_id))
+        return dict(row.data) if row is not None else None
+
+
+def _docs_by_name(col_name: str) -> dict[str, dict]:
+    return {doc["name"]: doc for doc in _col_docs(col_name)}
 
 
 def test_full_sync_and_monthly_chunks(client):
-    fs_client = FakeFirestoreClient()
     fake = FakeTallyClient()
-    result, status, steps, counts = run_once(fake, fs_client)
+    result, status, steps, counts = run_once(fake)
     assert result["status"] == "succeeded" and status == "succeeded"
     assert fake.voucher_calls == [("20240101", "20240131"), ("20240201", "20240215")]
     assert counts["ledgers"] == 2
     assert counts["vouchers"] == 2
     assert steps["companies"]["status"] == "succeeded"
 
-    ledgers = _docs_by_name(fs_client, t.LEDGERS)
+    ledgers = _docs_by_name(t.LEDGERS)
     assert ledgers["Acme Traders"]["ledger_group_external_id"] == "lg-2"
     assert ledgers["Acme Traders"]["opening_balance"] == "2000.00"
     assert ledgers["Acme Traders"]["opening_balance_paise"] == 200000
 
-    groups = _docs_by_name(fs_client, t.LEDGER_GROUPS)
+    groups = _docs_by_name(t.LEDGER_GROUPS)
     assert groups["Creditors"]["parent_external_id"] == "lg-1"
 
-    vouchers = list(fs_client.collection(t.VOUCHERS).stream())
+    vouchers = _col_docs(t.VOUCHERS)
     assert len(vouchers) == 2
-    v1 = fs_client.collection(t.VOUCHERS).document("v-1").get().to_dict()
+    v1 = _doc_by_id(t.VOUCHERS, "v-1")
     assert v1 is not None
     assert len(v1["entries"]) == 4
     sales_entry = next(e for e in v1["entries"] if e["ledger_name"] == "Sales")
@@ -246,10 +251,7 @@ def test_full_sync_and_monthly_chunks(client):
     assert v1["inventory_entries"][0]["quantity_milli"] == 10000
 
     # Derived trial balance: Acme opening 2000 Dr + 1180 Dr - 500 Cr = 2680 Dr.
-    tb = {
-        (snap.to_dict() or {})["ledger_name"]: snap.to_dict()
-        for snap in fs_client.collection(t.TRIAL_BALANCE_LINES).stream()
-    }
+    tb = {doc["ledger_name"]: doc for doc in _col_docs(t.TRIAL_BALANCE_LINES)}
     acme = tb["Acme Traders"]
     assert acme["source"] == "derived"
     assert acme["opening_balance"] == "2000.00"
@@ -263,22 +265,20 @@ def test_full_sync_and_monthly_chunks(client):
 
 
 def test_rerun_is_idempotent(client):
-    fs_client = FakeFirestoreClient()
     fake = FakeTallyClient()
-    run_once(fake, fs_client)
-    run_once(fake, fs_client)
+    run_once(fake)
+    run_once(fake)
 
-    vouchers = [snap.to_dict() for snap in fs_client.collection(t.VOUCHERS).stream()]
+    vouchers = _col_docs(t.VOUCHERS)
     assert len(vouchers) == 2
     assert sum(len(v["entries"]) for v in vouchers) == 6
-    assert len(list(fs_client.collection(t.LEDGERS).stream())) == 2
-    assert len(list(fs_client.collection(t.TRIAL_BALANCE_LINES).stream())) >= 2
+    assert len(_col_docs(t.LEDGERS)) == 2
+    assert len(_col_docs(t.TRIAL_BALANCE_LINES)) >= 2
 
 
 def test_later_step_failure_is_partial(client):
-    fs_client = FakeFirestoreClient()
     fake = FakeTallyClient(fail_units=True)
-    result, status, steps, counts = run_once(fake, fs_client)
+    result, status, steps, counts = run_once(fake)
     assert result["status"] == "partial" and status == "partial"
     assert steps["units"]["status"] == "failed"
     assert "units boom" in steps["units"]["error"]
@@ -286,27 +286,15 @@ def test_later_step_failure_is_partial(client):
 
 
 def test_ambiguous_company_fails_run(client):
-    fs_client = FakeFirestoreClient()
     fake = FakeTallyClient(ambiguous=True)
-    result, status, steps, _counts = run_once(fake, fs_client)
+    result, status, steps, _counts = run_once(fake)
     assert result["status"] == "failed" and status == "failed"
     assert steps["connection"]["status"] == "failed"
     assert steps["companies"]["status"] == "skipped"
     assert steps["ledgers"]["status"] == "skipped"
 
 
-def test_firestore_unreachable_aborts_run(client):
-    fs_client = FakeFirestoreClient(fail_ping=True)
-    fake = FakeTallyClient()
-    result, status, steps, _counts = run_once(fake, fs_client)
-    assert result["status"] == "failed" and status == "failed"
-    assert steps["connection"]["status"] == "failed"
-    assert "unavailable" in steps["connection"]["error"].lower()
-    assert steps["companies"]["status"] == "skipped"
-
-
 def test_trial_balance_from_tally_rows(client):
-    fs_client = FakeFirestoreClient()
     fake = FakeTallyClient(
         tb_rows=[
             {
@@ -320,9 +308,9 @@ def test_trial_balance_from_tally_rows(client):
             },
         ]
     )
-    _result, status, _steps, _counts = run_once(fake, fs_client)
+    _result, status, _steps, _counts = run_once(fake)
     assert status == "succeeded"
-    lines = [snap.to_dict() for snap in fs_client.collection(t.TRIAL_BALANCE_LINES).stream()]
+    lines = _col_docs(t.TRIAL_BALANCE_LINES)
     assert len(lines) == 1 and lines[0]["source"] == "tally"
     assert lines[0]["closing_balance"] == "-6000.00"
     assert lines[0]["closing_balance_paise"] == -600000
@@ -379,23 +367,19 @@ def test_batch_upsert_across_chunks_and_duplicates(client):
                 voucher("v-dup", "1", "2024-01-10", [("Ledger 0 Updated", 200), ("Sales", -200)]),
             ]
 
-    fs_client = FakeFirestoreClient()
     fake = LargeBatchClient()
-    result, status, _steps, counts = run_once(fake, fs_client)
+    result, status, _steps, counts = run_once(fake)
     assert status == "succeeded" and result["status"] == "succeeded"
     assert counts["ledgers"] == 551
 
-    ledgers = [snap.to_dict() for snap in fs_client.collection(t.LEDGERS).stream()]
+    ledgers = _col_docs(t.LEDGERS)
     assert len(ledgers) == 550
     led0 = next(r for r in ledgers if r["external_id"] == "led-0")
     assert led0["name"] == "Ledger 0 Updated"
     assert led0["opening_balance"] == "25.00"
     assert led0["opening_balance_paise"] == 2500
 
-    tb = {
-        (snap.to_dict() or {})["external_id"]: snap.to_dict()
-        for snap in fs_client.collection(t.TRIAL_BALANCE_LINES).stream()
-    }
+    tb = {doc["external_id"]: doc for doc in _col_docs(t.TRIAL_BALANCE_LINES)}
     assert tb["led-0"]["debit"] == "200.00"
     assert tb["led-0"]["closing_balance"] == "225.00"
     assert tb["led-0"]["closing_balance_paise"] == 22500
@@ -456,13 +440,11 @@ def test_sync_additional_masters_and_all_history_from_books_from(client):
                 }
             ]
 
-    fs_client = FakeFirestoreClient()
     fake = RichTallyClient()
     run_id = sync_engine.create_run_record(from_date="", to_date="2024-05-31")
     result = sync_engine.run_sync(
         run_id,
         tally_cfg={"host": "localhost", "port": 9000, "company": "Acme Traders"},
-        target_client_factory=lambda: fs_client,
         client_factory=lambda _cfg: fake,
         from_date=None,
         to_date="2024-05-31",
@@ -472,7 +454,7 @@ def test_sync_additional_masters_and_all_history_from_books_from(client):
     assert result["status"] == "succeeded"
     # FakeTallyClient company has books_from="2024-04-01", so monthly chunks start at 20240401
     assert fake.voucher_calls[0][0] == "20240401"
-    assert fs_client.collection(t.VOUCHER_TYPES).document("vt-1").get().to_dict()["numbering_method"] == "Automatic"
-    assert fs_client.collection(t.COST_CENTRES).document("cc-1").get().to_dict()["cost_category_external_id"] == "ccat-1"
-    assert fs_client.collection(t.CURRENCIES).document("cur-1").get().to_dict()["symbol"] == "₹"
-    assert fs_client.collection(t.STOCK_CATEGORIES).document("sc-1").get().to_dict()["name"] == "Finished"
+    assert _doc_by_id(t.VOUCHER_TYPES, "vt-1")["numbering_method"] == "Automatic"
+    assert _doc_by_id(t.COST_CENTRES, "cc-1")["cost_category_external_id"] == "ccat-1"
+    assert _doc_by_id(t.CURRENCIES, "cur-1")["symbol"] == "₹"
+    assert _doc_by_id(t.STOCK_CATEGORIES, "sc-1")["name"] == "Finished"

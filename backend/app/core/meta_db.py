@@ -1,4 +1,4 @@
-"""SQLite meta-store engine/session helpers."""
+"""SQLite engine and session helpers for langhar.db."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.config import meta_db_path
+from app.core.config import db_path
 from app.models.meta import Base
 
 _engines: dict[str, Engine] = {}
@@ -14,7 +14,7 @@ _sessionmakers: dict[str, tuple[Engine, sessionmaker[Session]]] = {}
 
 
 def get_engine() -> Engine:
-    path = meta_db_path()
+    path = db_path()
     key = str(path)
     engine = _engines.get(key)
     if engine is None:
@@ -30,6 +30,7 @@ def get_engine() -> Engine:
                 cursor.execute("PRAGMA journal_mode=WAL")
                 cursor.execute("PRAGMA synchronous=NORMAL")
                 cursor.execute("PRAGMA busy_timeout=5000")
+                cursor.execute("PRAGMA foreign_keys=ON")
             finally:
                 cursor.close()
 
@@ -44,7 +45,7 @@ def init_meta_db() -> None:
 
 def get_sessionmaker() -> sessionmaker[Session]:
     engine = get_engine()
-    key = str(meta_db_path())
+    key = str(db_path())
     cached = _sessionmakers.get(key)
     if cached is None or cached[0] is not engine:
         factory = sessionmaker(bind=engine, expire_on_commit=False)
