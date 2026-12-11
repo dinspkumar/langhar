@@ -85,3 +85,53 @@ def test_test_connection_unconfigured_and_unreachable(client, monkeypatch):
     fail_res = client.post("/api/config/db/test", json={}).json()
     assert fail_res["ok"] is False
     assert "could not reach the firestore emulator at 127.0.0.1:8080" in fail_res["message"].lower()
+
+
+def test_save_upload_and_reset_db_config(client, monkeypatch, tmp_path):
+    sa_payload = json.dumps({"type": "service_account", "project_id": "my-prod-proj"})
+    upload = client.post("/api/config/db/credentials", json={"content": sa_payload})
+    assert upload.status_code == 200
+    creds_path = upload.json()["credentials_path"]
+    assert upload.json()["project_id"] == "my-prod-proj"
+    assert Path(creds_path).is_file()
+
+    # Save cloud config
+    saved = client.put(
+        "/api/config/db",
+        json={
+            "mode": "cloud",
+            "project_id": "",
+            "database_id": "(default)",
+            "credentials_path": creds_path,
+        },
+    )
+    assert saved.status_code == 200
+    body = saved.json()
+    assert body["configured"] is True
+    assert body["mode"] == "cloud"
+    assert body["project_id"] == "my-prod-proj"
+    assert body["credentials_source"] == "service_account"
+    assert body["source"] == "saved"
+
+    # Switch to emulator config and test draft
+    fake = FakeFirestoreClient()
+    monkeypatch.setattr("app.services.target_db.make_target_client", lambda _cfg: fake)
+    draft_test = client.post(
+        "/api/config/db/test",
+        json={
+            "mode": "emulator",
+            "project_id": "demo-langhar",
+            "database_id": "(default)",
+            "emulator_host": "127.0.0.1:8080",
+        },
+    )
+    assert draft_test.status_code == 200
+    assert draft_test.json()["ok"] is True
+    assert draft_test.json()["mode"] == "emulator"
+
+    # Reset back to environment
+    deleted = client.delete("/api/config/db")
+    assert deleted.status_code == 204
+    details = client.get("/api/config/db/details").json()
+    assert details["source"] == "none"
+    assert details["mode"] == "unconfigured"

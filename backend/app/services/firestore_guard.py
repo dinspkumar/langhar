@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
-from app.core.config import firestore_settings
+from app.core.config import data_dir, firestore_settings
 
 logger = logging.getLogger("langhar.sync")
 
@@ -44,7 +44,7 @@ _ENV = {
 MAX_DOC_BYTES = 950_000  # Firestore hard limit is 1 MiB (1,048,576)
 MAX_COMMIT_BYTES = 8_000_000  # Firestore hard limit is 10 MiB per request
 MAX_BATCH_OPS = 500
-_USAGE_FILE = Path(__file__).resolve().parents[2] / "data" / "firestore_usage.json"
+_USAGE_FILE = data_dir() / "firestore_usage.json"
 _lock = threading.Lock()
 
 

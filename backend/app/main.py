@@ -1,3 +1,4 @@
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -6,11 +7,22 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import api_router
-from app.core.config import cors_origins
+from app.core.config import bundle_dir, cors_origins, is_frozen
 from app.core.meta_db import init_meta_db
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-FRONTEND_DIST = REPO_ROOT / "frontend" / "dist" / "frontend" / "browser"
+
+
+def _resolve_frontend_dist() -> Path:
+    override = (os.getenv("LANGHAR_FRONTEND_DIST") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    if is_frozen():
+        return bundle_dir() / "frontend_dist"
+    return REPO_ROOT / "frontend" / "dist" / "frontend" / "browser"
+
+
+FRONTEND_DIST = _resolve_frontend_dist()
 
 
 @asynccontextmanager

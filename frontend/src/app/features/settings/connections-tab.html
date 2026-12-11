@@ -270,10 +270,14 @@
           <p class="settings-section-kicker">Target · Cloud Firestore</p>
           <h2 class="panel-title" id="db-connection-title">Firestore environment</h2>
           <p class="panel-subtitle">
-            Configured via backend environment variables and Google Application Default Credentials.
+            Choose between the local Firebase emulator or a Cloud Firestore project.
           </p>
         </div>
-        @if (isDbConfigured()) {
+        @if (isDbDirty()) {
+          <span class="unsaved-pill" role="status">
+            <span class="unsaved-dot" aria-hidden="true"></span>Unsaved changes
+          </span>
+        } @else if (isDbConfigured()) {
           <span class="saved-pill" role="status">
             <span class="material-symbols-outlined" aria-hidden="true">check_circle</span>{{
               dbModeLabel()
@@ -331,68 +335,166 @@
             </div>
           }
         }
-
-        @if (dbConfig(); as cfg) {
-          <div class="settings-fields">
-            <div class="settings-field">
-              <span class="field-label">Mode</span>
-              <input type="text" readonly [value]="dbModeLabel()" />
-            </div>
-            <div class="settings-field">
-              <span class="field-label">Project ID</span>
-              <input type="text" readonly [value]="cfg.project_id || '—'" />
-            </div>
-            <div class="settings-field">
-              <span class="field-label">Database ID</span>
-              <input type="text" readonly [value]="cfg.database_id || '(default)'" />
-            </div>
-            <div class="settings-field">
-              <span class="field-label">Credentials</span>
-              <input type="text" readonly [value]="dbCredentialsLabel()" />
-            </div>
-            @if (cfg.emulator_host) {
-              <div class="settings-field field-wide">
-                <span class="field-label">Emulator host</span>
-                <input type="text" readonly [value]="cfg.emulator_host" />
-              </div>
-            }
+        @if (dbSuccess(); as message) {
+          <div class="alert-banner alert-success db-alert" role="status">
+            <span class="material-symbols-outlined" aria-hidden="true">check_circle</span>
+            <div class="alert-content">{{ message }}</div>
+            <button
+              class="alert-close"
+              type="button"
+              (click)="dismissDbNotices()"
+              aria-label="Dismiss"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">close</span>
+            </button>
           </div>
-
-          <p class="field-note">
-            <span class="material-symbols-outlined" aria-hidden="true">info</span>
-            <span>
-              <strong>Local dev:</strong> <code>./start.sh</code> runs the Firestore emulator on
-              <code>127.0.0.1:8080</code> with persistence in
-              <code>backend/data/firestore-emulator/</code>.<br />
-              <strong>Cloud Firestore:</strong> unset <code>FIRESTORE_EMULATOR_HOST</code>, set
-              <code>FIREBASE_PROJECT_ID</code> (and <code>GOOGLE_APPLICATION_CREDENTIALS</code> or
-              ADC), and restart the backend.
-            </span>
-          </p>
         }
 
-        <div class="db-actions">
-          <button type="button" [disabled]="isTestingDb() || isRefreshingDb()" (click)="testDb()">
-            @if (isTestingDb()) {
-              <span class="spinner spinner-light" aria-hidden="true"></span> Testing…
+        <div class="settings-fields">
+          <div class="settings-field field-wide">
+            <label class="field-label" for="db-mode">Mode</label>
+            <select
+              id="db-mode"
+              [ngModel]="dbMode()"
+              (ngModelChange)="setDbMode($event)"
+            >
+              <option value="emulator">Local Firebase Emulator</option>
+              <option value="cloud">Cloud Firestore</option>
+            </select>
+          </div>
+
+          <div class="settings-field">
+            <label class="field-label" for="db-project-id">
+              Project ID
+              @if (dbMode() === 'cloud') {
+                <span class="field-required">Required</span>
+              }
+            </label>
+            <input
+              id="db-project-id"
+              type="text"
+              autocomplete="off"
+              [placeholder]="dbMode() === 'emulator' ? 'demo-langhar' : 'your-firebase-project-id'"
+              [ngModel]="dbProjectId()"
+              (ngModelChange)="dbProjectId.set($event)"
+            />
+          </div>
+
+          <div class="settings-field">
+            <label class="field-label" for="db-database-id">Database ID</label>
+            <input
+              id="db-database-id"
+              type="text"
+              autocomplete="off"
+              placeholder="(default)"
+              [ngModel]="dbDatabaseId()"
+              (ngModelChange)="dbDatabaseId.set($event)"
+            />
+          </div>
+
+          @if (dbMode() === 'emulator') {
+            <div class="settings-field field-wide">
+              <label class="field-label" for="db-emulator-host">Emulator host</label>
+              <input
+                id="db-emulator-host"
+                type="text"
+                autocomplete="off"
+                placeholder="127.0.0.1:8080"
+                [ngModel]="dbEmulatorHost()"
+                (ngModelChange)="dbEmulatorHost.set($event)"
+              />
+            </div>
+          } @else {
+            <div class="settings-field field-wide">
+              <label class="field-label" for="db-credentials-path">
+                Service account JSON path
+              </label>
+              <div style="display: flex; gap: 0.5rem; align-items: center;">
+                <input
+                  id="db-credentials-path"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="Path to service-account.json (leave blank for ADC)"
+                  style="flex: 1;"
+                  [ngModel]="dbCredentialsPath()"
+                  (ngModelChange)="dbCredentialsPath.set($event)"
+                />
+                <label
+                  class="button-quiet"
+                  style="cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color, #d0d7de); border-radius: 6px;"
+                >
+                  <span class="material-symbols-outlined" aria-hidden="true">upload_file</span>
+                  @if (isUploadingCreds()) {
+                    Uploading…
+                  } @else {
+                    Upload JSON
+                  }
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    hidden
+                    [disabled]="isUploadingCreds()"
+                    (change)="onCredentialsFileSelected($event)"
+                  />
+                </label>
+              </div>
+            </div>
+          }
+        </div>
+
+        <p class="field-note">
+          <span class="material-symbols-outlined" aria-hidden="true">info</span>
+          <span>
+            @if (dbMode() === 'emulator') {
+              <strong>Local Emulator:</strong> On Windows, Langhar bundles and auto-starts the
+              local Firestore emulator on <code>127.0.0.1:8080</code> with persistent local storage.
             } @else {
-              <span class="material-symbols-outlined" aria-hidden="true">cable</span> Test
-              connection
+              <strong>Cloud Firestore:</strong> Upload a Firebase service account JSON key or enter
+              its path on disk (or leave blank to use Application Default Credentials).
+            }
+          </span>
+        </p>
+
+        <div class="db-actions">
+          <button
+            type="button"
+            [disabled]="isTestingDb() || isSavingDb() || isResettingDb()"
+            (click)="saveDb()"
+          >
+            @if (isSavingDb()) {
+              <span class="spinner spinner-light" aria-hidden="true"></span> Saving…
+            } @else {
+              <span class="material-symbols-outlined" aria-hidden="true">save</span> Save
             }
           </button>
           <button
             class="button-quiet"
             type="button"
-            [disabled]="isTestingDb() || isRefreshingDb()"
-            (click)="refreshDb()"
+            [disabled]="isTestingDb() || isSavingDb() || isResettingDb()"
+            (click)="testDb()"
           >
-            @if (isRefreshingDb()) {
-              <span class="spinner" aria-hidden="true"></span> Refreshing…
+            @if (isTestingDb()) {
+              <span class="spinner" aria-hidden="true"></span> Testing…
             } @else {
-              <span class="material-symbols-outlined" aria-hidden="true">refresh</span> Refresh
-              status
+              <span class="material-symbols-outlined" aria-hidden="true">cable</span> Test
+              connection
             }
           </button>
+          @if (dbSource() === 'saved') {
+            <button
+              class="button-quiet"
+              type="button"
+              [disabled]="isTestingDb() || isSavingDb() || isResettingDb()"
+              (click)="resetDb()"
+            >
+              @if (isResettingDb()) {
+                <span class="spinner" aria-hidden="true"></span> Resetting…
+              } @else {
+                <span class="material-symbols-outlined" aria-hidden="true">restart_alt</span> Reset
+                to env
+              }
+            </button>
+          }
         </div>
       </div>
     </section>

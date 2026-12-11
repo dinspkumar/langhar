@@ -1,0 +1,156 @@
+name: Build Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem -Force | Remove-Item -Recurse -Force
+          git clone "https://x-access-token:$($env:GITHUB_TOKEN)@github.com/${{ github.repository }}.git" .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout "${{ github.sha }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build Angular frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install backend and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "./backend[packaging]"
+
+      - name: Build Windows bundle
+        run: |
+          pyinstaller --noconfirm --clean --distpath dist --workpath build/pyinstaller packaging/windows/langhar.spec
+
+      - name: Bundle portable Firebase runtime
+        shell: pwsh
+        run: |
+          .\packaging\windows\bundle-firebase.ps1
+
+      - name: Smoke test langhar.exe with local Firebase
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PWD "dist\langhar\langhar.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Executable not found at $exe"
+          }
+
+          $firebaseRuntime = Join-Path $PWD "dist\firebase-runtime"
+          if (-not (Test-Path $firebaseRuntime)) {
+            throw "Bundled Firebase runtime not found at $firebaseRuntime"
+          }
+          $env:LANGHAR_FIREBASE_RUNTIME = $firebaseRuntime
+
+          & $exe --help
+          if ($LASTEXITCODE -ne 0) {
+            throw "--help exited with code $LASTEXITCODE"
+          }
+
+          $port = 18080
+          $proc = Start-Process -FilePath $exe -ArgumentList "--no-browser", "--host", "127.0.0.1", "--port", "$port" -PassThru -NoNewWindow
+          try {
+            $healthUrl = "http://127.0.0.1:$port/api/health"
+            $deadline = (Get-Date).AddSeconds(60)
+            $healthy = $false
+
+            while ((Get-Date) -lt $deadline) {
+              if ($proc.HasExited) {
+                throw "langhar.exe exited prematurely with code $($proc.ExitCode)"
+              }
+              try {
+                $resp = Invoke-RestMethod -Uri $healthUrl -TimeoutSec 2
+                if ($resp.status -eq "ok") {
+                  $healthy = $true
+                  break
+                }
+              }
+              catch {
+                Start-Sleep -Milliseconds 500
+              }
+            }
+
+            if (-not $healthy) {
+              throw "Timed out waiting for $healthUrl"
+            }
+
+            $rootResp = Invoke-WebRequest -Uri "http://127.0.0.1:$port/" -UseBasicParsing -TimeoutSec 5
+            if ($rootResp.StatusCode -ne 200) {
+              throw "Frontend root returned status $($rootResp.StatusCode)"
+            }
+
+            $dbTest = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/api/config/db/test" -ContentType "application/json" -Body "{}" -TimeoutSec 10
+            if (-not $dbTest.ok -or $dbTest.mode -ne "emulator") {
+              throw "Local Firestore emulator smoke test failed: $($dbTest | ConvertTo-Json -Compress)"
+            }
+
+            Write-Host "Smoke test passed: /api/health, /, and local Firestore emulator responded OK."
+          }
+          finally {
+            if ($proc -and -not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+            Get-Process -Name java, node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $defaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultIscc) {
+              $iscc = $defaultIscc
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          $version = "0.1.0"
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -match '^v(.+)$') {
+            $version = $Matches[1]
+          }
+          & $iscc "/DAppVersion=$version" packaging\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: langhar-windows-x64-setup
+          path: dist/langhar-windows-x64-setup.exe
+          if-no-files-found: error

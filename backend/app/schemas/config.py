@@ -18,6 +18,28 @@ class DbConfigOut(BaseModel):
     credentials_source: CredentialsSource
 
 
+class DbConfigDetailsOut(DbConfigOut):
+    credentials_path: Optional[str] = None
+    source: Literal["saved", "env", "none"] = "none"
+
+
+class DbConfigIn(BaseModel):
+    mode: Literal["emulator", "cloud"]
+    project_id: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] = ""
+    database_id: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] = "(default)"
+    emulator_host: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)]] = None
+    credentials_path: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=1024)]] = None
+
+
+class DbCredentialsUploadIn(BaseModel):
+    content: Annotated[str, StringConstraints(min_length=2, max_length=262144)]
+
+
+class DbCredentialsUploadOut(BaseModel):
+    credentials_path: str
+    project_id: str
+
+
 class DbTestResult(BaseModel):
     ok: bool
     message: str

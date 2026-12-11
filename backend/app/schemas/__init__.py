@@ -2,7 +2,11 @@
 
 from app.schemas.config import (
     CredentialsSource,
+    DbConfigDetailsOut,
+    DbConfigIn,
     DbConfigOut,
+    DbCredentialsUploadIn,
+    DbCredentialsUploadOut,
     DbTestResult,
     FirestoreMode,
     TallyConfigIn,
@@ -29,7 +33,11 @@ __all__ = [
     "CompanyProfileUpdateModel",
     "CredentialsSource",
     "DEFAULT_COMPANY_PROFILE",
+    "DbConfigDetailsOut",
+    "DbConfigIn",
     "DbConfigOut",
+    "DbCredentialsUploadIn",
+    "DbCredentialsUploadOut",
     "DbTestResult",
     "FirestoreMode",
     "SaleItemModel",

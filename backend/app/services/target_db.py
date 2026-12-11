@@ -11,6 +11,7 @@ Credentials (see ``app.core.config.firestore_settings``):
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -45,12 +46,16 @@ def make_target_client(cfg: dict[str, Any] | None = None) -> firestore.Client:
     mode = settings.get("mode")
 
     if mode == "emulator":
+        emulator_host = settings.get("emulator_host")
+        if emulator_host:
+            os.environ["FIRESTORE_EMULATOR_HOST"] = str(emulator_host)
         return firestore.Client(
             project=project_id,
             database=database_id,
             credentials=AnonymousCredentials(),
         )
 
+    os.environ.pop("FIRESTORE_EMULATOR_HOST", None)
     creds_path = settings.get("credentials_path")
     credentials = None
     if creds_path:
@@ -82,8 +87,11 @@ def _failure_reason(error: Exception, settings: dict[str, Any]) -> str:
     return "Firestore connection failed."
 
 
-def test_connection(timeout_seconds: int = 5) -> DbTestResult:
-    settings = firestore_settings()
+def test_connection(
+    timeout_seconds: int = 5,
+    settings_override: dict[str, Any] | None = None,
+) -> DbTestResult:
+    settings = settings_override if settings_override is not None else firestore_settings()
     mode = settings["mode"]
     project_id = settings["project_id"]
     database_id = settings["database_id"]
@@ -119,6 +127,7 @@ def test_connection(timeout_seconds: int = 5) -> DbTestResult:
         )
 
     client = None
+    prev_emulator_host = os.environ.get("FIRESTORE_EMULATOR_HOST")
     start = time.monotonic()
     try:
         client = make_target_client(settings)
@@ -150,6 +159,11 @@ def test_connection(timeout_seconds: int = 5) -> DbTestResult:
             database_id=database_id,
         )
     finally:
+        if settings_override is not None:
+            if prev_emulator_host is None:
+                os.environ.pop("FIRESTORE_EMULATOR_HOST", None)
+            else:
+                os.environ["FIRESTORE_EMULATOR_HOST"] = prev_emulator_host
         if client is not None and hasattr(client, "close"):
             client.close()
 

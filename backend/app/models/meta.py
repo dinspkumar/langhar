@@ -84,3 +84,23 @@ class CompanyProfileRecord(Base):
         onupdate=func.now(),
         nullable=False,
     )
+
+
+class FirestoreConfigRecord(Base):
+    """Singleton row (id = 1) holding user-saved Firestore target settings."""
+
+    __tablename__ = "firestore_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # "emulator" | "cloud"
+    mode: Mapped[str] = mapped_column(String(20), nullable=False, default="emulator")
+    project_id: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    database_id: Mapped[str] = mapped_column(String(255), nullable=False, default="(default)")
+    emulator_host: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    credentials_path: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )

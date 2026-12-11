@@ -1,7 +1,13 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { Observable, finalize, of, shareReplay, tap } from 'rxjs';
-import { DbConfigResponse, DbTestResponse } from '../models/db-config.model';
+import {
+  DbConfigDetailsResponse,
+  DbConfigPayload,
+  DbConfigResponse,
+  DbCredentialsUploadResponse,
+  DbTestResponse,
+} from '../models/db-config.model';
 
 @Injectable({ providedIn: 'root' })
 export class DbConfigService {
@@ -9,6 +15,7 @@ export class DbConfigService {
 
   /** Last Firestore config loaded from the backend; null until first load settles. */
   readonly config = signal<DbConfigResponse | null>(null);
+  readonly details = signal<DbConfigDetailsResponse | null>(null);
   readonly isConfigured = computed(() => this.config()?.configured ?? false);
 
   private inflightLoad$: Observable<DbConfigResponse> | null = null;
@@ -32,7 +39,38 @@ export class DbConfigService {
     return this.inflightLoad$;
   }
 
-  testConnection(): Observable<DbTestResponse> {
-    return this.http.post<DbTestResponse>('/api/config/db/test', {});
+  loadDetails(): Observable<DbConfigDetailsResponse> {
+    return this.http.get<DbConfigDetailsResponse>('/api/config/db/details').pipe(
+      tap((details) => {
+        this.details.set(details);
+        this.config.set(details);
+      }),
+    );
+  }
+
+  save(payload: DbConfigPayload): Observable<DbConfigDetailsResponse> {
+    return this.http.put<DbConfigDetailsResponse>('/api/config/db', payload).pipe(
+      tap((details) => {
+        this.details.set(details);
+        this.config.set(details);
+      }),
+    );
+  }
+
+  reset(): Observable<void> {
+    return this.http.delete<void>('/api/config/db').pipe(
+      tap(() => {
+        this.details.set(null);
+        this.config.set(null);
+      }),
+    );
+  }
+
+  uploadCredentials(content: string): Observable<DbCredentialsUploadResponse> {
+    return this.http.post<DbCredentialsUploadResponse>('/api/config/db/credentials', { content });
+  }
+
+  testConnection(payload?: DbConfigPayload): Observable<DbTestResponse> {
+    return this.http.post<DbTestResponse>('/api/config/db/test', payload ?? {});
   }
 }
