@@ -5,6 +5,7 @@ response; progress is polled from the meta-store ``sync_runs`` table, so
 history works even when Firestore is temporarily unreachable.
 """
 
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
@@ -63,7 +64,7 @@ def _to_out(row: SyncRunRecord) -> SyncRunOut:
         )
     status = (
         row.status
-        if row.status in ("running", "succeeded", "partial", "failed")
+        if row.status in ("running", "succeeded", "partial", "failed", "cancelled")
         else "running"
     )
     return SyncRunOut(
@@ -167,4 +168,40 @@ def get_run(run_id: int, session: DbSession) -> SyncRunOut:
     row = session.get(SyncRunRecord, run_id)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Sync run {run_id} was not found.")
+    return _to_out(row)
+
+
+@router.post("/runs/{run_id}/cancel", response_model=SyncRunOut)
+def cancel_run(run_id: int, session: DbSession) -> SyncRunOut:
+    row = session.get(SyncRunRecord, run_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Sync run {run_id} was not found.")
+    if row.status != "running":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Sync run #{run_id} is not running (status: {row.status}).",
+        )
+
+    # If the run is not executing in this process (e.g. left over from a crash),
+    # mark it cancelled immediately so it does not block future sync runs.
+    if not sync_engine.is_run_active(run_id):
+        now_iso = datetime.now(timezone.utc).isoformat()
+        steps = [dict(s) for s in (row.steps or [])]
+        for step in steps:
+            if step.get("status") == "running":
+                step["status"] = "failed"
+                step["error"] = "Cancelled by user."
+                step["finished_at"] = now_iso
+            elif step.get("status") == "pending":
+                step["status"] = "skipped"
+                step["finished_at"] = now_iso
+        row.steps = steps
+        row.status = "cancelled"
+        row.error = "Cancelled by user."
+        row.finished_at = datetime.now(timezone.utc)
+        session.commit()
+        session.refresh(row)
+    else:
+        sync_engine.request_cancel(run_id)
+
     return _to_out(row)

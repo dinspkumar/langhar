@@ -1,4 +1,4 @@
-export type SyncRunStatus = 'running' | 'succeeded' | 'partial' | 'failed';
+export type SyncRunStatus = 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled';
 export type SyncStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
 
 export interface SyncStep {
@@ -30,4 +30,10 @@ export interface SyncRunPayload {
   from_date: string | null;
   to_date: string | null;
   all_history?: boolean;
+}
+
+export interface ClearFirestoreResult {
+  cleared: boolean;
+  deleted_total: number;
+  collections: Record<string, number>;
 }

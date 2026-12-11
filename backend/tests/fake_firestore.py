@@ -55,10 +55,34 @@ class FakeQuery:
             [*self._filters, (filter.field_path, filter.op_string, filter.value)],
         )
 
+    def select(self, field_paths) -> FakeQuery:
+        q = FakeQuery(self._col, self._filters)
+        q._fields = list(field_paths)
+        return q
+
+    def count(self):
+        return _FakeCount(sum(1 for _ in self.stream()))
+
+    _fields: list[str] | None = None
+
     def stream(self):
         for doc_id, data in list(self._col._docs.items()):
             if all(_matches(data.get(field), op, val) for field, op, val in self._filters):
+                if self._fields is not None:
+                    data = {k: v for k, v in data.items() if k in self._fields}
                 yield FakeSnapshot(FakeDocRef(self._col, doc_id), data)
+
+
+class _FakeCount:
+    def __init__(self, n: int):
+        self._n = n
+
+    def get(self):
+        class _Agg:
+            def __init__(self, v):
+                self.value = v
+
+        return [[_Agg(self._n)]]
 
 
 def _matches(actual: Any, op: str, expected: Any) -> bool:
@@ -90,6 +114,12 @@ class FakeCollection:
 
     def where(self, *, filter: Any) -> FakeQuery:
         return FakeQuery(self, [(filter.field_path, filter.op_string, filter.value)])
+
+    def select(self, field_paths) -> FakeQuery:
+        return FakeQuery(self, []).select(field_paths)
+
+    def count(self):
+        return FakeQuery(self, []).count()
 
     def stream(self):
         for doc_id, data in list(self._docs.items()):

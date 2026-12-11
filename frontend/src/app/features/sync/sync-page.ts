@@ -3,7 +3,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signa
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { EMPTY, Subscription, catchError, interval, switchMap, takeWhile } from 'rxjs';
+import { EMPTY, Subscription, catchError, filter, interval, switchMap, takeWhile } from 'rxjs';
 import { SyncRun } from '../../core/models/sync.model';
 import { DbConfigService } from '../../core/services/db-config.service';
 import { SyncService } from '../../core/services/sync.service';
@@ -52,6 +52,7 @@ export class SyncPage {
   readonly allHistory = signal(false);
   readonly currentRun = signal<SyncRun | null>(null);
   readonly starting = signal(false);
+  readonly stopping = signal(false);
   readonly loadingLastRun = signal(true);
   readonly generalError = signal<string | null>(null);
 
@@ -173,6 +174,32 @@ export class SyncPage {
       });
   }
 
+  stop(): void {
+    const run = this.currentRun();
+    if (!run || run.status !== 'running' || this.stopping()) return;
+    this.generalError.set(null);
+    this.stopping.set(true);
+    this.syncService
+      .cancel(run.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (updated) => {
+          this.currentRun.set(updated);
+          if (updated.status !== 'running') {
+            this.stopping.set(false);
+            this.pollSubscription?.unsubscribe();
+            this.historyRefreshTick.update((n) => n + 1);
+          }
+        },
+        error: (err: HttpErrorResponse) => {
+          this.stopping.set(false);
+          this.generalError.set(
+            extractApiErrorMessage(err, 'Could not stop the sync run. Please try again.'),
+          );
+        },
+      });
+  }
+
   private windowValid(): boolean {
     const from = this.fromDate();
     const to = this.toDate();
@@ -205,6 +232,8 @@ export class SyncPage {
     let consecutiveErrors = 0;
     this.pollSubscription = interval(2000)
       .pipe(
+        // Skip polls while the tab is hidden; resumes on the next tick once visible.
+        filter(() => typeof document === 'undefined' || !document.hidden),
         switchMap(() =>
           this.syncService.get(runId).pipe(
             catchError(() => {
@@ -224,6 +253,7 @@ export class SyncPage {
           consecutiveErrors = 0;
           this.currentRun.set(run);
           if (run.status !== 'running') {
+            this.stopping.set(false);
             this.historyRefreshTick.update((n) => n + 1);
           }
         },

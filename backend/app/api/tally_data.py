@@ -4,20 +4,58 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+import threading
+import time
+
 from fastapi import APIRouter, HTTPException, Query
+from google.cloud.firestore_v1.base_query import FieldFilter
 from sqlalchemy import desc
 
 from app.core.meta_db import session_scope
 from app.models import target as t
 from app.models.meta import SyncRunRecord
-from app.services.target_db import build_configured_target_client
+from app.services import sync_engine
+from app.services.target_db import get_shared_target_client
 
 router = APIRouter(prefix="/api/tally", tags=["tally-data"])
 
 
 # -- Injectable seam (patched by tests) ------------------------------------
 
-_build_target_client = build_configured_target_client
+_build_target_client = get_shared_target_client  # cached; never close it
+
+# -- Response cache ----------------------------------------------------------
+# Synced data only changes when documents are written (sync / import / clear),
+# which bumps ``sync_engine.data_version()``. A short TTL covers writes made by
+# other processes.
+
+_CACHE_TTL_SECONDS = 300
+_CACHE: dict[tuple, tuple[float, Any]] = {}
+_CACHE_LOCK = threading.Lock()
+_CACHE_STATE = {"version": -1}
+
+
+def clear_response_cache() -> None:
+    with _CACHE_LOCK:
+        _CACHE.clear()
+
+
+def _cached(client: Any, name: str, params: tuple, build) -> Any:
+    version = sync_engine.data_version()
+    key = (id(client), name, params)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if _CACHE_STATE["version"] != version:
+            _CACHE.clear()
+            _CACHE_STATE["version"] = version
+        hit = _CACHE.get(key)
+        if hit is not None and now - hit[0] < _CACHE_TTL_SECONDS:
+            return hit[1]
+    value = build()
+    with _CACHE_LOCK:
+        if _CACHE_STATE["version"] == version:
+            _CACHE[key] = (now, value)
+    return value
 
 
 def _require_client():
@@ -147,17 +185,63 @@ def _company_out(doc_id: str, doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _stream_docs(client: Any, collection_name: str) -> list[tuple[str, dict[str, Any]]]:
+def _stream_docs(
+    client: Any,
+    collection_name: str,
+    *,
+    fields: list[str] | None = None,
+    filters: list[FieldFilter] | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Stream a collection, optionally filtered/projected server-side.
+
+    ``fields`` projects only the named fields (e.g. skips the large
+    ``raw_payload``); ``filters`` are pushed into the Firestore query.
+    """
     try:
-        return [
-            (snap.id, snap.to_dict() or {})
-            for snap in client.collection(collection_name).stream()
-        ]
+        query: Any = client.collection(collection_name)
+        for flt in filters or []:
+            query = query.where(filter=flt)
+        if fields:
+            query = query.select(fields)
+        return [(snap.id, snap.to_dict() or {}) for snap in query.stream()]
     except Exception as err:  # noqa: BLE001
         raise HTTPException(
             status_code=503,
             detail=f"Could not read {collection_name} from Firestore: {err}",
         ) from err
+
+
+def _count_docs(client: Any, collection_name: str) -> int:
+    """Document count via a server-side aggregation (not one read per doc)."""
+    try:
+        result = client.collection(collection_name).count().get()
+        return int(result[0][0].value)
+    except Exception:  # noqa: BLE001 - fall back for clients without aggregation
+        return sum(1 for _ in client.collection(collection_name).select([]).stream())
+
+
+_VOUCHER_FIELDS = [
+    "external_id", "guid", "voucher_number", "voucher_type", "voucher_date",
+    "vehicle_number", "party_ledger_name", "party_name", "party_state",
+    "place_of_supply", "party_gstin", "narration", "reference",
+    "total_amount", "total_amount_paise", "entries", "inventory_entries",
+]  # fmt: skip
+_LEDGER_FIELDS = [
+    "external_id", "guid", "name", "parent_name", "opening_balance",
+    "opening_balance_paise", "gstin", "gst_registration_type", "pan",
+    "mailing_name", "address", "state", "country", "pincode", "email",
+    "phone", "is_active",
+]  # fmt: skip
+_STOCK_ITEM_FIELDS = [
+    "external_id", "guid", "name", "parent_name", "base_unit", "hsn_code",
+    "opening_quantity", "opening_quantity_milli", "opening_quantity_raw",
+    "opening_rate", "opening_rate_paise", "opening_value", "opening_value_paise",
+]  # fmt: skip
+_TB_FIELDS = [
+    "external_id", "period_from", "period_to", "ledger_name", "group_name",
+    "opening_balance", "opening_balance_paise", "debit", "debit_paise",
+    "credit", "credit_paise", "closing_balance", "closing_balance_paise", "source",
+]  # fmt: skip
 
 
 # -- Endpoints ----------------------------------------------------------------
@@ -166,11 +250,13 @@ def _stream_docs(client: Any, collection_name: str) -> list[tuple[str, dict[str,
 @router.get("/overview")
 def get_overview() -> dict[str, Any]:
     client = _require_client()
+    base = _cached(client, "overview", (), lambda: _build_overview(client))
+    return {**base, "last_run": _last_run()}
+
+
+def _build_overview(client: Any) -> dict[str, Any]:
     try:
-        counts = {
-            name: sum(1 for _ in client.collection(name).stream())
-            for name in t.TARGET_COLLECTIONS
-        }
+        counts = {name: _count_docs(client, name) for name in t.TARGET_COLLECTIONS}
         companies = [
             _company_out(snap.id, snap.to_dict() or {})
             for snap in client.collection(t.COMPANIES).stream()
@@ -181,10 +267,10 @@ def get_overview() -> dict[str, Any]:
             status_code=503,
             detail=f"Could not read Tally overview from Firestore: {err}",
         ) from err
-    finally:
-        if hasattr(client, "close"):
-            client.close()
+    return {"counts": counts, "companies": companies}
 
+
+def _last_run() -> dict[str, Any] | None:
     last_run = None
     try:
         with session_scope() as session:
@@ -201,8 +287,7 @@ def get_overview() -> dict[str, Any]:
                 }
     except Exception:  # noqa: BLE001
         last_run = None
-
-    return {"counts": counts, "companies": companies, "last_run": last_run}
+    return last_run
 
 
 @router.get("/vouchers")
@@ -212,11 +297,29 @@ def list_vouchers(
     voucher_type: Optional[str] = Query(default=None),
 ) -> dict[str, Any]:
     client = _require_client()
-    try:
-        raw_docs = _stream_docs(client, t.VOUCHERS)
-    finally:
-        if hasattr(client, "close"):
-            client.close()
+    return _cached(
+        client,
+        "vouchers",
+        (from_date, to_date, voucher_type),
+        lambda: _build_vouchers(client, from_date, to_date, voucher_type),
+    )
+
+
+def _build_vouchers(
+    client: Any,
+    from_date: Optional[str],
+    to_date: Optional[str],
+    voucher_type: Optional[str],
+) -> dict[str, Any]:
+    # Date window is pushed into the Firestore query (single-field range, no
+    # composite index); ``raw_payload`` etc. are excluded via projection.
+    # ``voucher_types`` is derived from the date window, before the type filter.
+    filters: list[FieldFilter] = []
+    if from_date:
+        filters.append(FieldFilter("voucher_date", ">=", from_date))
+    if to_date:
+        filters.append(FieldFilter("voucher_date", "<=", to_date))
+    raw_docs = _stream_docs(client, t.VOUCHERS, fields=_VOUCHER_FIELDS, filters=filters)
 
     voucher_types: set[str] = set()
     vouchers: list[dict[str, Any]] = []
@@ -246,11 +349,11 @@ def list_vouchers(
 @router.get("/ledgers")
 def list_ledgers() -> dict[str, Any]:
     client = _require_client()
-    try:
-        raw_docs = _stream_docs(client, t.LEDGERS)
-    finally:
-        if hasattr(client, "close"):
-            client.close()
+    return _cached(client, "ledgers", (), lambda: _build_ledgers(client))
+
+
+def _build_ledgers(client: Any) -> dict[str, Any]:
+    raw_docs = _stream_docs(client, t.LEDGERS, fields=_LEDGER_FIELDS)
 
     groups: set[str] = set()
     ledgers = []
@@ -290,11 +393,11 @@ def list_ledgers() -> dict[str, Any]:
 @router.get("/stock-items")
 def list_stock_items() -> dict[str, Any]:
     client = _require_client()
-    try:
-        raw_docs = _stream_docs(client, t.STOCK_ITEMS)
-    finally:
-        if hasattr(client, "close"):
-            client.close()
+    return _cached(client, "stock_items", (), lambda: _build_stock_items(client))
+
+
+def _build_stock_items(client: Any) -> dict[str, Any]:
+    raw_docs = _stream_docs(client, t.STOCK_ITEMS, fields=_STOCK_ITEM_FIELDS)
 
     groups: set[str] = set()
     items = []
@@ -331,11 +434,18 @@ def list_trial_balance(
     period_to: Optional[str] = Query(default=None),
 ) -> dict[str, Any]:
     client = _require_client()
-    try:
-        raw_docs = _stream_docs(client, t.TRIAL_BALANCE_LINES)
-    finally:
-        if hasattr(client, "close"):
-            client.close()
+    return _cached(
+        client,
+        "trial_balance",
+        (period_from, period_to),
+        lambda: _build_trial_balance(client, period_from, period_to),
+    )
+
+
+def _build_trial_balance(
+    client: Any, period_from: Optional[str], period_to: Optional[str]
+) -> dict[str, Any]:
+    raw_docs = _stream_docs(client, t.TRIAL_BALANCE_LINES, fields=_TB_FIELDS)
 
     periods_set: set[tuple[str, str]] = set()
     all_lines = []
@@ -401,47 +511,47 @@ def list_trial_balance(
 @router.get("/masters")
 def list_masters() -> dict[str, Any]:
     client = _require_client()
-    try:
-        companies = [
-            _company_out(doc_id, doc)
-            for doc_id, doc in _stream_docs(client, t.COMPANIES)
-        ]
-        ledger_groups = [
-            {
-                "external_id": str(doc.get("external_id") or doc_id),
-                "name": str(doc.get("name") or ""),
-                "parent_name": str(doc.get("parent_name") or ""),
-            }
-            for doc_id, doc in _stream_docs(client, t.LEDGER_GROUPS)
-        ]
-        stock_groups = [
-            {
-                "external_id": str(doc.get("external_id") or doc_id),
-                "name": str(doc.get("name") or ""),
-                "parent_name": str(doc.get("parent_name") or ""),
-            }
-            for doc_id, doc in _stream_docs(client, t.STOCK_GROUPS)
-        ]
-        units = [
-            {
-                "external_id": str(doc.get("external_id") or doc_id),
-                "name": str(doc.get("name") or ""),
-                "symbol": str(doc.get("symbol") or ""),
-                "is_base_unit": bool(doc.get("is_base_unit", False)),
-            }
-            for doc_id, doc in _stream_docs(client, t.UNITS)
-        ]
-        godowns = [
-            {
-                "external_id": str(doc.get("external_id") or doc_id),
-                "name": str(doc.get("name") or ""),
-                "parent_name": str(doc.get("parent_name") or ""),
-            }
-            for doc_id, doc in _stream_docs(client, t.GODOWNS)
-        ]
-    finally:
-        if hasattr(client, "close"):
-            client.close()
+    return _cached(client, "masters", (), lambda: _build_masters(client))
+
+
+def _build_masters(client: Any) -> dict[str, Any]:
+    companies = [
+        _company_out(doc_id, doc)
+        for doc_id, doc in _stream_docs(client, t.COMPANIES)
+    ]
+    ledger_groups = [
+        {
+            "external_id": str(doc.get("external_id") or doc_id),
+            "name": str(doc.get("name") or ""),
+            "parent_name": str(doc.get("parent_name") or ""),
+        }
+        for doc_id, doc in _stream_docs(client, t.LEDGER_GROUPS)
+    ]
+    stock_groups = [
+        {
+            "external_id": str(doc.get("external_id") or doc_id),
+            "name": str(doc.get("name") or ""),
+            "parent_name": str(doc.get("parent_name") or ""),
+        }
+        for doc_id, doc in _stream_docs(client, t.STOCK_GROUPS)
+    ]
+    units = [
+        {
+            "external_id": str(doc.get("external_id") or doc_id),
+            "name": str(doc.get("name") or ""),
+            "symbol": str(doc.get("symbol") or ""),
+            "is_base_unit": bool(doc.get("is_base_unit", False)),
+        }
+        for doc_id, doc in _stream_docs(client, t.UNITS)
+    ]
+    godowns = [
+        {
+            "external_id": str(doc.get("external_id") or doc_id),
+            "name": str(doc.get("name") or ""),
+            "parent_name": str(doc.get("parent_name") or ""),
+        }
+        for doc_id, doc in _stream_docs(client, t.GODOWNS)
+    ]
 
     for collection in (companies, ledger_groups, stock_groups, units, godowns):
         collection.sort(key=lambda row: row["name"].casefold())
@@ -452,4 +562,28 @@ def list_masters() -> dict[str, Any]:
         "stock_groups": stock_groups,
         "units": units,
         "godowns": godowns,
+    }
+
+
+@router.delete("/data")
+def clear_firestore_data() -> dict[str, Any]:
+    with session_scope() as session:
+        running = (
+            session.query(SyncRunRecord)
+            .filter(SyncRunRecord.status == "running")
+            .one_or_none()
+        )
+        if running is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot clear Firestore data while sync run #{running.id} is in progress.",
+            )
+
+    client = _require_client()
+    counts = sync_engine.clear_target_data(client)
+
+    return {
+        "cleared": True,
+        "deleted_total": sum(counts.values()),
+        "collections": counts,
     }

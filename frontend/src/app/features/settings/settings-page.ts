@@ -13,14 +13,15 @@ import { UnsavedChangesHost } from '../../core/guards/unsaved-changes.guard';
 import { handleTablistKeydown } from '../../core/utils/tablist-utils';
 import { ConnectionsTab } from './connections-tab';
 import { InvoiceProfileTab } from './invoice-profile-tab';
+import { LogsTab } from './logs-tab';
 
-export type SettingsTab = 'connections' | 'invoice';
-const TABS: readonly SettingsTab[] = ['connections', 'invoice'];
+export type SettingsTab = 'connections' | 'invoice' | 'logs';
+const TABS: readonly SettingsTab[] = ['connections', 'invoice', 'logs'];
 
 @Component({
   selector: 'app-settings-page',
   standalone: true,
-  imports: [ConnectionsTab, InvoiceProfileTab],
+  imports: [ConnectionsTab, InvoiceProfileTab, LogsTab],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="settings-page-shell" aria-labelledby="settings-title">
@@ -62,13 +63,27 @@ const TABS: readonly SettingsTab[] = ['connections', 'invoice'];
           <span class="material-symbols-outlined" aria-hidden="true">description</span>
           <span>Invoice profile</span>
         </button>
+        <button
+          id="tab-logs"
+          type="button"
+          role="tab"
+          class="workspace-tab"
+          [attr.aria-selected]="activeTab() === 'logs'"
+          [tabindex]="activeTab() === 'logs' ? 0 : -1"
+          (click)="setTab('logs')"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">terminal</span>
+          <span>Logs</span>
+        </button>
       </div>
 
       <div role="tabpanel" [attr.aria-labelledby]="'tab-' + activeTab()">
         @if (activeTab() === 'connections') {
           <app-connections-tab />
-        } @else {
+        } @else if (activeTab() === 'invoice') {
           <app-invoice-profile-tab />
+        } @else {
+          <app-logs-tab />
         }
       </div>
     </section>

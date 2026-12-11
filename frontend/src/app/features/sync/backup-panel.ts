@@ -2,6 +2,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ExportImportService } from '../../core/services/export-import.service';
+import { SyncService } from '../../core/services/sync.service';
 import { extractApiErrorMessage } from '../../core/utils/api-error';
 
 async function transferErrorMessage(err: HttpErrorResponse, fallback: string): Promise<string> {
@@ -146,6 +147,56 @@ function filenameFromContentDisposition(header: string | null): string | null {
           </div>
         </section>
       </div>
+
+      <section class="panel" aria-labelledby="backup-clear-title">
+        <header class="panel-header">
+          <h2 class="panel-title" id="backup-clear-title">Clear Firestore data</h2>
+          <p class="panel-subtitle">
+            Permanently delete all synced companies, ledgers, masters, vouchers, and trial balance
+            documents from the configured Firestore target. Your Tally Prime data and local
+            connection settings are not affected.
+          </p>
+        </header>
+        <div class="panel-content clear-actions">
+          @if (!confirmingClear()) {
+            <button
+              type="button"
+              class="button-danger"
+              [disabled]="busy()"
+              (click)="requestClear()"
+            >
+              @if (clearing()) {
+                <span class="spinner spinner-light" aria-hidden="true"></span> Clearing…
+              } @else {
+                <span class="material-symbols-outlined" aria-hidden="true">delete_sweep</span>
+                Clear Firestore data
+              }
+            </button>
+          } @else {
+            <span class="clear-confirm-text">Delete all synced Firestore documents?</span>
+            <button
+              type="button"
+              class="button-danger"
+              [disabled]="busy()"
+              (click)="confirmClear()"
+            >
+              @if (clearing()) {
+                <span class="spinner spinner-light" aria-hidden="true"></span> Clearing…
+              } @else {
+                Confirm clear
+              }
+            </button>
+            <button
+              type="button"
+              class="button-quiet"
+              [disabled]="clearing()"
+              (click)="cancelClear()"
+            >
+              Cancel
+            </button>
+          }
+        </div>
+      </section>
     </div>
   `,
   styles: `
@@ -166,17 +217,32 @@ function filenameFromContentDisposition(header: string | null): string | null {
         grid-template-columns: minmax(0, 1fr);
       }
     }
+
+    .clear-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .clear-confirm-text {
+      font-weight: 600;
+      color: var(--red-text);
+    }
   `,
 })
 export class BackupPanel {
   private readonly exportImportService = inject(ExportImportService);
+  private readonly syncService = inject(SyncService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly fromDate = input<string>('');
   readonly toDate = input<string>('');
   readonly exporting = signal(false);
   readonly importing = signal(false);
-  readonly busy = computed(() => this.exporting() || this.importing());
+  readonly clearing = signal(false);
+  readonly confirmingClear = signal(false);
+  readonly busy = computed(() => this.exporting() || this.importing() || this.clearing());
   readonly error = signal<string | null>(null);
   readonly success = signal<string | null>(null);
 
@@ -232,6 +298,43 @@ export class BackupPanel {
         error: (err: HttpErrorResponse) => {
           this.importing.set(false);
           this.error.set(extractApiErrorMessage(err, 'Could not import the file. Please try again.'));
+        },
+      });
+  }
+
+  requestClear(): void {
+    if (this.busy()) return;
+    this.error.set(null);
+    this.success.set(null);
+    this.confirmingClear.set(true);
+  }
+
+  cancelClear(): void {
+    this.confirmingClear.set(false);
+  }
+
+  confirmClear(): void {
+    if (this.busy()) return;
+    this.error.set(null);
+    this.success.set(null);
+    this.clearing.set(true);
+    this.syncService
+      .clearFirestoreData()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.clearing.set(false);
+          this.confirmingClear.set(false);
+          this.success.set(
+            `Cleared ${result.deleted_total} document${result.deleted_total === 1 ? '' : 's'} from Firestore.`,
+          );
+        },
+        error: (err: HttpErrorResponse) => {
+          this.clearing.set(false);
+          this.confirmingClear.set(false);
+          this.error.set(
+            extractApiErrorMessage(err, 'Could not clear Firestore data. Please try again.'),
+          );
         },
       });
   }

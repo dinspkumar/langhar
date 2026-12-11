@@ -92,3 +92,66 @@ def test_tally_data_endpoints_serve_synced_collections(client, monkeypatch):
     assert masters.status_code == 200
     assert len(masters.json()["companies"]) == 1
     assert len(masters.json()["units"]) == 1
+
+
+def test_clear_firestore_data_deletes_all_collections(client, monkeypatch):
+    fs_client = FakeFirestoreClient()
+    _seed_synced_firestore(fs_client)
+    monkeypatch.setattr(tally_data_api, "_build_target_client", lambda: fs_client)
+
+    resp = client.delete("/api/tally/data")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["cleared"] is True
+    assert body["deleted_total"] > 0
+    assert body["collections"]["vouchers"] == 2
+    assert body["collections"]["ledgers"] == 2
+
+    overview = client.get("/api/tally/overview")
+    assert overview.status_code == 200
+    assert overview.json()["counts"]["vouchers"] == 0
+    assert overview.json()["counts"]["ledgers"] == 0
+
+
+def test_clear_firestore_data_conflicts_while_sync_running(client, monkeypatch):
+    from app.models.meta import SyncRunRecord
+
+    fs_client = FakeFirestoreClient()
+    monkeypatch.setattr(tally_data_api, "_build_target_client", lambda: fs_client)
+
+    with session_scope() as session:
+        session.add(SyncRunRecord(status="running", steps=[], counts={}))
+
+    resp = client.delete("/api/tally/data")
+    assert resp.status_code == 409
+    assert "in progress" in resp.json()["detail"]
+
+
+def test_read_responses_are_cached_and_invalidated_on_write(client, monkeypatch):
+    fs_client = FakeFirestoreClient()
+    _seed_synced_firestore(fs_client)
+    monkeypatch.setattr(tally_data_api, "_build_target_client", lambda: fs_client)
+
+    first = client.get("/api/tally/ledgers").json()
+    assert first["total"] == 2
+
+    # Direct write that bypasses sync_engine: cached response is still served.
+    fs_client.collection("ledgers").document("zzz").set({"name": "Zed", "external_id": "zzz"})
+    assert client.get("/api/tally/ledgers").json()["total"] == 2
+
+    # A tracked write (version bump) invalidates the cache.
+    sync_engine.bump_data_version()
+    assert client.get("/api/tally/ledgers").json()["total"] == 3
+
+
+def test_voucher_window_filter_and_projection(client, monkeypatch):
+    fs_client = FakeFirestoreClient()
+    _seed_synced_firestore(fs_client)
+    monkeypatch.setattr(tally_data_api, "_build_target_client", lambda: fs_client)
+
+    body = client.get(
+        "/api/tally/vouchers",
+        params={"from_date": "2024-01-01", "to_date": "2024-01-31"},
+    ).json()
+    assert body["total"] == 1
+    assert body["vouchers"][0]["date"] == "2024-01-15"

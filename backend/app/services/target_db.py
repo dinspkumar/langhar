@@ -12,6 +12,7 @@ Credentials (see ``app.core.config.firestore_settings``):
 from __future__ import annotations
 
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -166,6 +167,33 @@ def test_connection(
                 os.environ["FIRESTORE_EMULATOR_HOST"] = prev_emulator_host
         if client is not None and hasattr(client, "close"):
             client.close()
+
+
+_SHARED_LOCK = threading.Lock()
+_SHARED: dict[str, Any] = {"key": None, "client": None}
+
+
+def get_shared_target_client() -> Any | None:
+    """Process-wide cached client for read paths (avoids per-request channel setup).
+
+    Rebuilt automatically when the active Firestore settings change. Callers
+    must NOT close the returned client.
+    """
+    cfg = load_firestore_config()
+    if cfg is None:
+        return None
+    key = repr(sorted((k, str(v)) for k, v in cfg.items()))
+    with _SHARED_LOCK:
+        if _SHARED["client"] is None or _SHARED["key"] != key:
+            old = _SHARED["client"]
+            _SHARED["client"] = make_target_client(cfg)
+            _SHARED["key"] = key
+            if old is not None and hasattr(old, "close"):
+                try:
+                    old.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        return _SHARED["client"]
 
 
 def build_configured_target_client() -> Any | None:

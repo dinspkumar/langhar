@@ -348,7 +348,7 @@ class TallyClient:
             )
         )
         parsed = tally_parser.parse_tally_vouchers_xml(resp)
-        logger.warning(
+        logger.debug(
             "fetch_vouchers(%s..%s): %d chars -> %d vouchers",
             from_date,
             to_date,

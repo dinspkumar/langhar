@@ -7,6 +7,7 @@ from app.api import (
     documents,
     export_import,
     health,
+    logs,
     settings,
     sync,
     tally_config,
@@ -22,3 +23,4 @@ api_router.include_router(sync.router)
 api_router.include_router(export_import.router)
 api_router.include_router(tally_data.router)
 api_router.include_router(documents.router)
+api_router.include_router(logs.router)

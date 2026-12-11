@@ -322,6 +322,21 @@ input[type='checkbox'] {
   color: var(--red-text);
 }
 
+.status-cancelled {
+  background: #f0ece3;
+  color: var(--ink-muted);
+}
+
+.button-danger {
+  background: var(--red-text);
+  border-color: var(--red-text);
+  color: #fff;
+}
+
+.button-danger:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
 /* Accessible workspace tablist (WCAG 1.4.1 underline + color, single horizontal row) */
 .workspace-tablist {
   display: flex;

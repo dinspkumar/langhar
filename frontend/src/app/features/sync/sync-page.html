@@ -209,6 +209,21 @@
                     sync
                   }
                 </button>
+                @if (isRunning()) {
+                  <button
+                    type="button"
+                    class="button-danger"
+                    [disabled]="stopping()"
+                    (click)="stop()"
+                  >
+                    @if (stopping()) {
+                      <span class="spinner spinner-light" aria-hidden="true"></span> Stopping…
+                    } @else {
+                      <span class="material-symbols-outlined" aria-hidden="true">stop_circle</span>
+                      Stop sync
+                    }
+                  </button>
+                }
               </div>
 
               @if (blockedHint(); as hint) {

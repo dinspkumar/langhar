@@ -20,6 +20,7 @@ from app.services.portable_export import (
     validate_export,
     write_export,
 )
+from app.services import sync_engine
 from app.services.target_db import build_configured_target_client
 
 router = APIRouter(prefix="/api/export", tags=["export"])
@@ -116,6 +117,8 @@ async def import_export_file(file: UploadFile = File(...)) -> dict:
                 imported = import_export(client, data)
             except ValueError as err:
                 raise HTTPException(status_code=422, detail=str(err)) from err
+            finally:
+                sync_engine.bump_data_version()  # invalidate cached read responses
             return {"format_version": FORMAT_VERSION, "imported": imported}
 
         return await run_in_threadpool(_parse_and_import)

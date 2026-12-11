@@ -23,7 +23,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
+import threading
 from collections.abc import Callable, Iterator
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -62,6 +64,50 @@ CRITICAL_STEPS = {"connection", "companies", "ledgers"}
 
 ZERO = Decimal("0")
 _BATCH_SIZE = 500
+
+_CANCEL_LOCK = threading.Lock()
+_CANCELLED_RUNS: set[int] = set()
+_ACTIVE_RUNS: set[int] = set()
+
+
+_DATA_VERSION = 0
+
+
+def data_version() -> int:
+    """Monotonic counter bumped whenever target documents change (cache key)."""
+    return _DATA_VERSION
+
+
+def bump_data_version() -> None:
+    global _DATA_VERSION
+    with _CANCEL_LOCK:
+        _DATA_VERSION += 1
+
+
+class SyncCancelledError(Exception):
+    """Raised when a running sync is cancelled by the user."""
+
+
+def request_cancel(run_id: int) -> None:
+    with _CANCEL_LOCK:
+        _CANCELLED_RUNS.add(run_id)
+
+
+def is_cancelled(run_id: int | None) -> bool:
+    if run_id is None:
+        return False
+    with _CANCEL_LOCK:
+        return run_id in _CANCELLED_RUNS
+
+
+def is_run_active(run_id: int) -> bool:
+    with _CANCEL_LOCK:
+        return run_id in _ACTIVE_RUNS
+
+
+def clear_cancel(run_id: int) -> None:
+    with _CANCEL_LOCK:
+        _CANCELLED_RUNS.discard(run_id)
 
 
 # --------------------------------------------------------------------------
@@ -147,7 +193,19 @@ def _friendly_error(err: Exception) -> str:
     return message.strip()[:500]
 
 
+def _store_raw_payload() -> bool:
+    """Set ``LANGHAR_STORE_RAW_PAYLOAD=0`` to skip storing raw Tally payloads
+    (smaller documents; the portable export then carries no raw data)."""
+    return os.environ.get("LANGHAR_STORE_RAW_PAYLOAD", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+    )
+
+
 def _clean_raw(raw: Any) -> dict | None:
+    if not _store_raw_payload():
+        return None
     return raw if isinstance(raw, dict) else None
 
 
@@ -289,7 +347,6 @@ class _RunRecorder:
 
 _HASH_FIELD = "_content_hash"
 _NAME_MAPS: dict[tuple[int, str], dict[str, str]] = {}
-_DIRTY: set[tuple[int, str]] = set()
 
 
 def _content_hash(doc: dict[str, Any]) -> str:
@@ -300,10 +357,33 @@ def _content_hash(doc: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
-def _invalidate_collection(fs_client: Any, collection_name: str) -> None:
-    key = (id(fs_client), collection_name)
-    _NAME_MAPS.pop(key, None)
-    _DIRTY.add(key)
+def _apply_written_to_name_map(
+    fs_client: Any, collection_name: str, written: dict[str, dict[str, Any]]
+) -> None:
+    """Keep a cached name map current after writes (no re-read of the collection)."""
+    mapping = _NAME_MAPS.get((id(fs_client), collection_name))
+    if mapping is None:
+        return
+    for key, doc in written.items():
+        ext_id = str(doc.get("external_id") or key)
+        for stale in [k for k, v in mapping.items() if v == ext_id]:
+            del mapping[stale]
+        name = doc.get("name")
+        if name:
+            mapping[str(name).strip().casefold()] = ext_id
+
+
+def _seed_name_map(
+    fs_client: Any, collection_name: str, items: list[tuple[str, dict[str, Any]]]
+) -> dict[str, str]:
+    """Build the name map from the just-synced payload instead of re-reading Firestore."""
+    mapping: dict[str, str] = {}
+    for key, doc in items:
+        name = doc.get("name")
+        if name:
+            mapping[str(name).strip().casefold()] = str(doc.get("external_id") or key)
+    _NAME_MAPS[(id(fs_client), collection_name)] = mapping
+    return mapping
 
 
 def upsert_docs_batch(
@@ -389,7 +469,8 @@ def upsert_docs_batch(
             group_bytes = entry[3] if entry is not None else 0
 
     if written:
-        _invalidate_collection(fs_client, collection_name)
+        _apply_written_to_name_map(fs_client, collection_name, written)
+        bump_data_version()
     logger.info(
         "%s: %d submitted, %d written, %d unchanged/skipped",
         collection_name,
@@ -408,6 +489,20 @@ def delete_docs_batch(fs_client: Any, refs: list[Any], chunk_size: int = _BATCH_
         for ref in part:
             batch.delete(ref)
         g.with_backoff(batch.commit)
+
+
+def clear_target_data(fs_client: Any) -> dict[str, int]:
+    """Delete all synced documents across every Langhar Firestore collection."""
+    counts: dict[str, int] = {}
+    for collection_name in t.TARGET_COLLECTIONS:
+        refs = [snap.reference for snap in fs_client.collection(collection_name).stream()]
+        if refs:
+            delete_docs_batch(fs_client, refs)
+        counts[collection_name] = len(refs)
+    for key in [k for k in _NAME_MAPS if k[0] == id(fs_client)]:
+        del _NAME_MAPS[key]
+    bump_data_version()
+    return counts
 
 
 def _name_map(fs_client: Any, collection_name: str) -> dict[str, str]:
@@ -432,42 +527,6 @@ def _name_map(fs_client: Any, collection_name: str) -> dict[str, str]:
     g.charge("reads", count)
     _NAME_MAPS[cache_key] = mapping
     return mapping
-
-
-def _resolve_parent_links(fs_client: Any, collection_name: str, parent_fk: str) -> None:
-    """Fill ``parent_fk`` from ``parent_name`` via the name map (second pass).
-
-    Skipped when the collection had no writes since the last resolve (links
-    only change when documents change), saving a full-collection read.
-    """
-    dirty_key = (id(fs_client), collection_name)
-    if dirty_key not in _DIRTY:
-        return
-    _DIRTY.discard(dirty_key)
-    docs: list[tuple[Any, dict[str, Any]]] = []
-    mapping: dict[str, str] = {}
-    for snap in fs_client.collection(collection_name).stream():
-        data = snap.to_dict() or {}
-        docs.append((snap.reference, data))
-        name = data.get("name")
-        ext_id = data.get("external_id") or snap.id
-        if name:
-            mapping[str(name).strip().casefold()] = str(ext_id)
-
-    updates: list[tuple[Any, str]] = []
-    for ref, data in docs:
-        parent = str(data.get("parent_name") or "").strip().casefold()
-        own_name = str(data.get("name") or "").strip().casefold()
-        target_id = mapping.get(parent) if parent and parent != own_name else None
-        if target_id and data.get(parent_fk) != target_id:
-            updates.append((ref, target_id))
-
-    now = _now_iso()
-    for offset in range(0, len(updates), _BATCH_SIZE):
-        batch = fs_client.batch()
-        for ref, target_id in updates[offset : offset + _BATCH_SIZE]:
-            batch.set(ref, {parent_fk: target_id, "updated_at": now}, merge=True)
-        batch.commit()
 
 
 # --------------------------------------------------------------------------
@@ -585,6 +644,18 @@ def _step_companies(ctx: _SyncContext, fs_client: Any) -> int:
     return len(rows)
 
 
+def _link_parents(items: list[tuple[str, dict[str, Any]]]) -> None:
+    """Fill ``parent_external_id`` from the same payload (no extra Firestore pass)."""
+    by_name = {
+        str(doc["name"]).strip().casefold(): doc["external_id"] for _k, doc in items
+    }
+    for _key, doc in items:
+        parent = str(doc.get("parent_name") or "").strip().casefold()
+        own = str(doc["name"]).strip().casefold()
+        if parent and parent != own:
+            doc["parent_external_id"] = by_name.get(parent)
+
+
 def _named_masters_step(
     ctx: _SyncContext, fs_client: Any, fetch: Callable, collection_name: str
 ) -> int:
@@ -609,8 +680,11 @@ def _named_masters_step(
                 },
             )
         )
+    # Parent links come from the same payload (Tally returns every master), so
+    # no second read/merge pass over the collection is needed.
+    _link_parents(items)
     upsert_docs_batch(fs_client, collection_name, items)
-    _resolve_parent_links(fs_client, collection_name, "parent_external_id")
+    _seed_name_map(fs_client, collection_name, items)
     return len(rows)
 
 
@@ -667,7 +741,7 @@ def _step_ledgers(ctx: _SyncContext, fs_client: Any) -> int:
             )
         )
     upsert_docs_batch(fs_client, t.LEDGERS, items)
-    ctx.ledger_map = _name_map(fs_client, t.LEDGERS)
+    ctx.ledger_map = _seed_name_map(fs_client, t.LEDGERS, items)
     return len(rows)
 
 
@@ -736,7 +810,7 @@ def _step_stock_items(ctx: _SyncContext, fs_client: Any) -> int:
             )
         )
     upsert_docs_batch(fs_client, t.STOCK_ITEMS, items)
-    ctx.stock_item_map = _name_map(fs_client, t.STOCK_ITEMS)
+    ctx.stock_item_map = _seed_name_map(fs_client, t.STOCK_ITEMS, items)
     return len(rows)
 
 
@@ -807,8 +881,8 @@ def _step_voucher_types(ctx: _SyncContext, fs_client: Any) -> int:
                 },
             )
         )
+    _link_parents(items)
     upsert_docs_batch(fs_client, t.VOUCHER_TYPES, items)
-    _resolve_parent_links(fs_client, t.VOUCHER_TYPES, "parent_external_id")
     return len(rows)
 
 
@@ -864,8 +938,8 @@ def _step_cost_centres(ctx: _SyncContext, fs_client: Any) -> int:
                 },
             )
         )
+    _link_parents(items)
     upsert_docs_batch(fs_client, t.COST_CENTRES, items)
-    _resolve_parent_links(fs_client, t.COST_CENTRES, "parent_external_id")
     return len(rows)
 
 
@@ -964,6 +1038,8 @@ def _step_vouchers(ctx: _SyncContext, fs_client: Any) -> int:
     ctx.stock_item_map = _name_map(fs_client, t.STOCK_ITEMS)
     total = 0
     for chunk_from, chunk_to in monthly_chunks(ctx.start, ctx.end):
+        if is_cancelled(ctx.run_id):
+            raise SyncCancelledError("Sync cancelled by user.")
         rows = ctx.client.fetch_vouchers(_yyyymmdd(chunk_from), _yyyymmdd(chunk_to))
         # Safety net: Tally may ignore the requested range; enforce it here.
         rows = [
@@ -1284,6 +1360,11 @@ def run_sync(
             row.tally_port = int(tally_cfg.get("port", 9000) or 9000)
 
     fs_client = target_client_factory()
+    with _CANCEL_LOCK:
+        _ACTIVE_RUNS.add(run_id)
+    cancelled = False
+    failed_steps: list[str] = []
+    critical_error = ""
     try:
         # Verify Firestore reachability up front so an unreachable emulator/cloud
         # fails cleanly on step 0 without touching Tally yet.
@@ -1297,17 +1378,22 @@ def run_sync(
             recorder.finish_run("failed", error=message)
             return {"status": "failed", "error": message}
 
-        failed_steps: list[str] = []
-        critical_error = ""
         aborted = False
 
         for index, name in enumerate(STEP_NAMES):
-            if aborted:
+            if aborted or is_cancelled(run_id):
+                if is_cancelled(run_id):
+                    cancelled = True
                 recorder.skip_remaining(STEP_NAMES[index:])
                 break
             recorder.start_step(name)
             try:
                 count = _STEP_FUNCS[name](ctx, fs_client)
+            except SyncCancelledError:
+                cancelled = True
+                recorder.fail_step(name, "Cancelled by user.")
+                recorder.skip_remaining(STEP_NAMES[index + 1 :])
+                break
             except Exception as err:  # noqa: BLE001 - recorded per-step, run continues
                 message = _friendly_error(err)
                 logger.warning("sync run %s step %s failed: %s", run_id, name, message)
@@ -1319,10 +1405,15 @@ def run_sync(
             else:
                 recorder.finish_step(name, count)
     finally:
+        with _CANCEL_LOCK:
+            _ACTIVE_RUNS.discard(run_id)
+        clear_cancel(run_id)
         if hasattr(fs_client, "close"):
             fs_client.close()
 
-    if critical_error:
+    if cancelled:
+        status, error = "cancelled", "Cancelled by user."
+    elif critical_error:
         status, error = "failed", critical_error
     elif failed_steps:
         status = "partial"

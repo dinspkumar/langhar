@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import api_router
 from app.core.config import bundle_dir, cors_origins, is_frozen
+from app.core.logging_setup import ensure_file_logging
 from app.core.meta_db import init_meta_db
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +28,7 @@ FRONTEND_DIST = _resolve_frontend_dist()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    ensure_file_logging()
     init_meta_db()
     yield
 

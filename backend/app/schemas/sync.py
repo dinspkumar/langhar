@@ -5,7 +5,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-SyncRunStatus = Literal["running", "succeeded", "partial", "failed"]
+SyncRunStatus = Literal["running", "succeeded", "partial", "failed", "cancelled"]
 SyncStepStatus = Literal["pending", "running", "succeeded", "failed", "skipped"]
 
 
