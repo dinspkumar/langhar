@@ -32,7 +32,7 @@ export interface SyncRunPayload {
   all_history?: boolean;
 }
 
-export interface ClearFirestoreResult {
+export interface ClearDataResult {
   cleared: boolean;
   deleted_total: number;
   collections: Record<string, number>;

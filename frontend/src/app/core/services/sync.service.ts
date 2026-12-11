@@ -1,7 +1,7 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
-import { ClearFirestoreResult, SyncRun, SyncRunPayload } from '../models/sync.model';
+import { ClearDataResult, SyncRun, SyncRunPayload } from '../models/sync.model';
 
 @Injectable({ providedIn: 'root' })
 export class SyncService {
@@ -16,8 +16,8 @@ export class SyncService {
     return this.http.post<SyncRun>(`/api/sync/runs/${runId}/cancel`, {});
   }
 
-  clearFirestoreData(): Observable<ClearFirestoreResult> {
-    return this.http.delete<ClearFirestoreResult>('/api/tally/data');
+  clearSyncedData(): Observable<ClearDataResult> {
+    return this.http.delete<ClearDataResult>('/api/tally/data');
   }
 
   list(limit = 50): Observable<SyncRun[]> {

@@ -29,7 +29,7 @@ const TABS: readonly SettingsTab[] = ['connections', 'invoice', 'logs'];
         <div>
           <p class="page-kicker">Operations</p>
           <h1 id="settings-title">Settings</h1>
-          <p>Configure Tally Prime, inspect the Firestore target, and manage invoice billing details.</p>
+          <p>Configure Tally Prime, inspect the local database, and manage invoice billing details.</p>
         </div>
       </header>
 

@@ -95,7 +95,7 @@ function filenameFromContentDisposition(header: string | null): string | null {
           <header class="panel-header">
             <h2 class="panel-title" id="backup-export-title">Export snapshot</h2>
             <p class="panel-subtitle">
-              Download all synced collections from Firestore as a portable
+              Download all synced collections from the local SQLite database as a portable
               <code>langhar-portable-export</code> v1 JSON file.
             </p>
           </header>
@@ -150,11 +150,11 @@ function filenameFromContentDisposition(header: string | null): string | null {
 
       <section class="panel" aria-labelledby="backup-clear-title">
         <header class="panel-header">
-          <h2 class="panel-title" id="backup-clear-title">Clear Firestore data</h2>
+          <h2 class="panel-title" id="backup-clear-title">Clear synced data</h2>
           <p class="panel-subtitle">
             Permanently delete all synced companies, ledgers, masters, vouchers, and trial balance
-            documents from the configured Firestore target. Your Tally Prime data and local
-            connection settings are not affected.
+            records from the local SQLite database (<code>langhar.db</code>). Your Tally Prime data
+            and local connection settings are not affected.
           </p>
         </header>
         <div class="panel-content clear-actions">
@@ -169,11 +169,11 @@ function filenameFromContentDisposition(header: string | null): string | null {
                 <span class="spinner spinner-light" aria-hidden="true"></span> Clearing…
               } @else {
                 <span class="material-symbols-outlined" aria-hidden="true">delete_sweep</span>
-                Clear Firestore data
+                Clear synced data
               }
             </button>
           } @else {
-            <span class="clear-confirm-text">Delete all synced Firestore documents?</span>
+            <span class="clear-confirm-text">Delete all synced records from langhar.db?</span>
             <button
               type="button"
               class="button-danger"
@@ -319,21 +319,21 @@ export class BackupPanel {
     this.success.set(null);
     this.clearing.set(true);
     this.syncService
-      .clearFirestoreData()
+      .clearSyncedData()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
           this.clearing.set(false);
           this.confirmingClear.set(false);
           this.success.set(
-            `Cleared ${result.deleted_total} document${result.deleted_total === 1 ? '' : 's'} from Firestore.`,
+            `Cleared ${result.deleted_total} record${result.deleted_total === 1 ? '' : 's'} from local database.`,
           );
         },
         error: (err: HttpErrorResponse) => {
           this.clearing.set(false);
           this.confirmingClear.set(false);
           this.error.set(
-            extractApiErrorMessage(err, 'Could not clear Firestore data. Please try again.'),
+            extractApiErrorMessage(err, 'Could not clear synced data. Please try again.'),
           );
         },
       });
