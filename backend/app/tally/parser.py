@@ -159,6 +159,14 @@ def parse_collection_xml(xml_content: str, element_name: str) -> list[dict[str, 
     data = body.get("DATA", {})
     if isinstance(data, dict):
         collection = data.get("COLLECTION", {})
+        if "COLLECTION" in data and (
+            collection in ("", None)
+            or (
+                isinstance(collection, dict)
+                and all(k.startswith("@") or k == "#text" for k in collection)
+            )
+        ):
+            return []
         if isinstance(collection, dict):
             if element_name in collection:
                 return [o for o in ensure_list(collection[element_name]) if isinstance(o, dict)]
@@ -855,6 +863,11 @@ def parse_trial_balance_xml(xml_content: str) -> list[dict[str, Any]]:
     yield ``[]``; the sync engine then derives the trial balance from the
     synced ledgers + voucher entries instead.
     """
+    parsed = xml_to_dict(xml_content)
+    envelope = parsed.get("ENVELOPE", {})
+    body = envelope.get("BODY") if isinstance(envelope, dict) else None
+    if not isinstance(body, dict) or not body:
+        return []
     for element in ("TRIALBALANCE", "LEDGERBALANCE", "BALANCE", "LEDGER"):
         lines = []
         for obj in parse_collection_xml(xml_content, element):

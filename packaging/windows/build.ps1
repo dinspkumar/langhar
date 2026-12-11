@@ -27,6 +27,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 
 function Assert-LastExitCode {
     param([string]$Step)
@@ -76,11 +77,15 @@ if (-not (Test-Path $VenvDir)) {
 $VenvPython = Join-Path $VenvDir "Scripts\python.exe"
 $VenvPyInstaller = Join-Path $VenvDir "Scripts\pyinstaller.exe"
 
-& $VenvPython -m pip install --upgrade pip
-Assert-LastExitCode "pip upgrade"
-
-& $VenvPython -m pip install -e "$BackendDir[packaging]"
-Assert-LastExitCode "pip install backend[packaging]"
+$uvCmd = Get-Command "uv" -ErrorAction SilentlyContinue
+if ($uvCmd) {
+    & $uvCmd.Source pip install --python $VenvPython -e "$BackendDir[packaging]"
+    Assert-LastExitCode "uv pip install backend[packaging]"
+}
+else {
+    & $VenvPython -m pip install -e "$BackendDir[packaging]"
+    Assert-LastExitCode "pip install backend[packaging]"
+}
 
 Write-Host "`n[3/3] Running PyInstaller..." -ForegroundColor Cyan
 if (-not (Test-Path $SpecPath)) {

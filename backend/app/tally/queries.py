@@ -170,10 +170,9 @@ def build_vouchers_query(
         range_checks.append(f'$Date <= $$Date:"{to_lit}"')
     if range_checks:
         filters.append("<FILTER>FilterByDateRange</FILTER>")
+        formula_text = escape(" AND ".join(range_checks))
         formulae.append(
-            '<SYSTEM TYPE="Formulae" NAME="FilterByDateRange">'
-            + " AND ".join(range_checks)
-            + "</SYSTEM>"
+            f'<SYSTEM TYPE="Formulae" NAME="FilterByDateRange">{formula_text}</SYSTEM>'
         )
     if voucher_types:
         escaped_types = [escape(v, {'"': "&quot;"}) for v in voucher_types]

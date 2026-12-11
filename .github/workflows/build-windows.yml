@@ -26,6 +26,28 @@ jobs:
           git checkout "${{ github.sha }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Exclude workspace from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE -ErrorAction SilentlyContinue
+          }
+          catch {}
+
+      - name: Cache portable Firebase runtime
+        id: cache-firebase
+        uses: actions/cache@v4
+        with:
+          path: dist/firebase-runtime
+          key: firebase-runtime-win-x64-${{ hashFiles('packaging/windows/bundle-firebase.ps1') }}
+
+      - name: Bundle portable Firebase runtime
+        if: steps.cache-firebase.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\packaging\windows\bundle-firebase.ps1
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -38,6 +60,12 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/pyproject.toml
+
       - name: Build Angular frontend
         working-directory: frontend
         run: |
@@ -46,17 +74,23 @@ jobs:
 
       - name: Install backend and PyInstaller
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e "./backend[packaging]"
+          uv pip install --system -e "./backend[packaging]"
 
       - name: Build Windows bundle
         run: |
-          pyinstaller --noconfirm --clean --distpath dist --workpath build/pyinstaller packaging/windows/langhar.spec
+          pyinstaller --noconfirm --distpath dist --workpath build/pyinstaller packaging/windows/langhar.spec
 
-      - name: Bundle portable Firebase runtime
+      - name: Sync Firebase project config into runtime
         shell: pwsh
         run: |
-          .\packaging\windows\bundle-firebase.ps1
+          $ErrorActionPreference = 'Stop'
+          $projectDir = Join-Path $PWD "dist\firebase-runtime\project"
+          New-Item -ItemType Directory -Force -Path $projectDir | Out-Null
+          foreach ($file in @("firebase.json", "firestore.rules", "firestore.indexes.json")) {
+            if (Test-Path $file) {
+              Copy-Item -Path $file -Destination (Join-Path $projectDir $file) -Force
+            }
+          }
 
       - name: Smoke test langhar.exe with local Firebase
         shell: pwsh
@@ -73,9 +107,9 @@ jobs:
           }
           $env:LANGHAR_FIREBASE_RUNTIME = $firebaseRuntime
 
-          & $exe --help
-          if ($LASTEXITCODE -ne 0) {
-            throw "--help exited with code $LASTEXITCODE"
+          $helpProc = Start-Process -FilePath $exe -ArgumentList "--help" -Wait -PassThru -NoNewWindow
+          if ($helpProc.ExitCode -ne 0) {
+            throw "--help exited with code $($helpProc.ExitCode)"
           }
 
           $port = 18080
@@ -153,4 +187,5 @@ jobs:
         with:
           name: langhar-windows-x64-setup
           path: dist/langhar-windows-x64-setup.exe
+          compression-level: 0
           if-no-files-found: error

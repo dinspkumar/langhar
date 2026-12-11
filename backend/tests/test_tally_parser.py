@@ -305,3 +305,40 @@ def test_parse_additional_masters_xml():
     )
     assert cur[0]["symbol"] == "$"
     assert cur[0]["decimal_places"] == 2
+
+
+def test_build_vouchers_query_is_valid_xml():
+    import xml.etree.ElementTree as ET
+    from app.tally.queries import build_vouchers_query
+
+    xml_payload = build_vouchers_query(
+        from_date="20260401",
+        to_date="20260430",
+        voucher_types=["Sales", "Credit & Debit Note"],
+    )
+    root = ET.fromstring(xml_payload)
+    formula = root.find(".//SYSTEM[@NAME='FilterByDateRange']")
+    assert formula is not None
+    assert "1-Apr-2026" in (formula.text or "")
+    assert "30-Apr-2026" in (formula.text or "")
+
+
+def test_empty_collection_and_report_tb_do_not_warn(caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="langhar.tally.parser"):
+        empty_coll = (
+            '<ENVELOPE><BODY><DESC></DESC><DATA>'
+            '<COLLECTION ISMSTDEPTYPE="Yes" MSTDEPTYPE="Yes"></COLLECTION>'
+            '</DATA></BODY></ENVELOPE>'
+        )
+        assert parser.parse_cost_centres_xml(empty_coll) == []
+
+        report_tb = (
+            '<ENVELOPE><DSPACCNAME><DSPDISPNAME>Cash</DSPDISPNAME></DSPACCNAME>'
+            '<DSPACCINFO><DSPCLDRAMT><DSPCLDRAMTA>-100</DSPCLDRAMTA></DSPCLDRAMT></DSPACCINFO>'
+            '</ENVELOPE>'
+        )
+        assert parser.parse_trial_balance_xml(report_tb) == []
+
+    assert caplog.records == []

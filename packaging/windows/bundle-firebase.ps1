@@ -17,6 +17,26 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+
+function Expand-ZipFast {
+    param(
+        [string]$ZipPath,
+        [string]$DestPath
+    )
+    if (Test-Path $DestPath) {
+        Remove-Item $DestPath -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $DestPath | Out-Null
+    $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
+    if ($tar) {
+        & $tar.Source -xf $ZipPath -C $DestPath
+        if ($LASTEXITCODE -eq 0) {
+            return
+        }
+    }
+    Expand-Archive -Path $ZipPath -DestinationPath $DestPath -Force
+}
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 if (-not $OutputDir) {
@@ -31,8 +51,8 @@ if (Test-Path $OutputDir) {
 }
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 
-# 1. Portable Node.js (v22 LTS win-x64)
-Write-Host "[1/4] Downloading portable Node.js (win-x64)..." -ForegroundColor Cyan
+# 1 & 2. Download portable Node.js (v22 LTS win-x64) and Eclipse Temurin JRE 21 (win-x64) in parallel
+Write-Host "[1/4] Downloading portable Node.js and Temurin JRE 21 (win-x64)..." -ForegroundColor Cyan
 $NodeVersion = "v22.14.0"
 try {
     $index = Invoke-RestMethod -Uri "https://nodejs.org/dist/index.json" -TimeoutSec 15
@@ -43,13 +63,45 @@ catch {
     Write-Warning "Could not query nodejs.org/dist/index.json, falling back to $NodeVersion"
 }
 
+$NodeUrl = "https://nodejs.org/dist/$NodeVersion/node-$NodeVersion-win-x64.zip"
 $NodeZip = Join-Path $WorkDir "node-$NodeVersion-win-x64.zip"
+$JreUrl = "https://api.adoptium.net/v3/binary/latest/21/ga/windows/x64/jre/hotspot/normal/eclipse"
+$JreZip = Join-Path $WorkDir "temurin-jre21-win-x64.zip"
+
+$curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+$downloadProcs = @()
 if (-not (Test-Path $NodeZip)) {
-    Invoke-WebRequest -Uri "https://nodejs.org/dist/$NodeVersion/node-$NodeVersion-win-x64.zip" -OutFile $NodeZip
+    if ($curl) {
+        $downloadProcs += @{
+            Name = "Node.js"
+            Proc = Start-Process -FilePath $curl.Source -ArgumentList "-sSL", "--fail", "-o", $NodeZip, $NodeUrl -NoNewWindow -PassThru
+        }
+    }
+    else {
+        Invoke-WebRequest -Uri $NodeUrl -OutFile $NodeZip
+    }
 }
+if (-not (Test-Path $JreZip)) {
+    if ($curl) {
+        $downloadProcs += @{
+            Name = "Temurin JRE 21"
+            Proc = Start-Process -FilePath $curl.Source -ArgumentList "-sSL", "--fail", "-o", $JreZip, $JreUrl -NoNewWindow -PassThru
+        }
+    }
+    else {
+        Invoke-WebRequest -Uri $JreUrl -OutFile $JreZip
+    }
+}
+foreach ($item in $downloadProcs) {
+    $item.Proc.WaitForExit()
+    if ($item.Proc.ExitCode -ne 0) {
+        throw "Failed to download $($item.Name) (curl exit code $($item.Proc.ExitCode))"
+    }
+}
+
+Write-Host "[2/4] Extracting portable Node.js and Temurin JRE 21..." -ForegroundColor Cyan
 $NodeExtract = Join-Path $WorkDir "node-extract"
-if (Test-Path $NodeExtract) { Remove-Item $NodeExtract -Recurse -Force }
-Expand-Archive -Path $NodeZip -DestinationPath $NodeExtract -Force
+Expand-ZipFast -ZipPath $NodeZip -DestPath $NodeExtract
 $NodeInner = Get-ChildItem $NodeExtract -Directory | Select-Object -First 1
 Move-Item -Path $NodeInner.FullName -Destination (Join-Path $OutputDir "node")
 
@@ -57,15 +109,8 @@ $NodeDir = Join-Path $OutputDir "node"
 $NodeExe = Join-Path $NodeDir "node.exe"
 $NpmCmd = Join-Path $NodeDir "npm.cmd"
 
-# 2. Portable Eclipse Temurin JRE 21 (win-x64)
-Write-Host "[2/4] Downloading portable Eclipse Temurin JRE 21 (win-x64)..." -ForegroundColor Cyan
-$JreZip = Join-Path $WorkDir "temurin-jre21-win-x64.zip"
-if (-not (Test-Path $JreZip)) {
-    Invoke-WebRequest -Uri "https://api.adoptium.net/v3/binary/latest/21/ga/windows/x64/jre/hotspot/normal/eclipse" -OutFile $JreZip
-}
 $JreExtract = Join-Path $WorkDir "jre-extract"
-if (Test-Path $JreExtract) { Remove-Item $JreExtract -Recurse -Force }
-Expand-Archive -Path $JreZip -DestinationPath $JreExtract -Force
+Expand-ZipFast -ZipPath $JreZip -DestPath $JreExtract
 $JreInner = Get-ChildItem $JreExtract -Directory | Select-Object -First 1
 Move-Item -Path $JreInner.FullName -Destination (Join-Path $OutputDir "jre")
 
@@ -83,7 +128,7 @@ try {
     $env:JAVA_HOME = $JreDir
     $env:PATH = "$NodeDir;$JreBin;$prevPath"
 
-    & $NpmCmd install --prefix $FirebaseToolsDir --no-save --omit=dev --no-audit --no-fund firebase-tools
+    & $NpmCmd install --prefix $FirebaseToolsDir --no-save --omit=dev --no-audit --no-fund --prefer-offline --loglevel=error firebase-tools
     if ($LASTEXITCODE -ne 0) {
         throw "npm install firebase-tools failed with exit code $LASTEXITCODE"
     }
