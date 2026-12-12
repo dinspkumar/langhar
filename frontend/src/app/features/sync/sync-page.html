@@ -133,6 +133,22 @@
                   class="filter-pill"
                   type="button"
                   [disabled]="isRunning() || starting()"
+                  (click)="applyWindowPreset('today')"
+                >
+                  Today
+                </button>
+                <button
+                  class="filter-pill"
+                  type="button"
+                  [disabled]="isRunning() || starting()"
+                  (click)="applyWindowPreset('week')"
+                >
+                  This week
+                </button>
+                <button
+                  class="filter-pill"
+                  type="button"
+                  [disabled]="isRunning() || starting()"
                   (click)="applyWindowPreset('fy')"
                 >
                   Current FY (from 1 Apr)

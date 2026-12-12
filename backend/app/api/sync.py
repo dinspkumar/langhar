@@ -2,9 +2,13 @@
 
 Runs execute in a FastAPI ``BackgroundTasks`` worker after the 202
 response; progress is polled from the ``sync_runs`` table in SQLite.
+At app startup, today's data is synced automatically on a background
+thread (see ``start_auto_today_sync``).
 """
 
-from datetime import datetime, timezone
+import logging
+import threading
+from datetime import date, datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
@@ -17,6 +21,8 @@ from app.schemas import SyncRunCreate as SyncRunCreateSchema
 from app.schemas import SyncRunOut, SyncStepOut
 from app.services import sync_engine
 from app.tally.client import TallyClient
+
+logger = logging.getLogger("langhar.sync")
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
 
@@ -33,6 +39,15 @@ def _build_tally_client(tally_cfg: dict) -> TallyClient:
         company=tally_cfg.get("company") or None,
         timeout=int(tally_cfg.get("timeout_seconds") or 30),
     )
+
+
+def _tally_config_dict(tally_row: TallyConfigRecord) -> dict:
+    return {
+        "host": tally_row.host,
+        "port": tally_row.port,
+        "company": tally_row.company,
+        "timeout_seconds": tally_row.timeout_seconds,
+    }
 
 
 # -- Mapping -----------------------------------------------------------------
@@ -77,6 +92,82 @@ def _to_out(row: SyncRunRecord) -> SyncRunOut:
     )
 
 
+# -- Auto-sync at startup -----------------------------------------------------
+#
+# When the app starts, today's data is synced in the background so today's
+# vouchers are available for invoice / delivery-note generation without a
+# manual sync. Skipped (logged only, no run recorded) when Tally is not
+# configured, another run is already in progress, or Tally Prime is not
+# reachable yet — a manual sync then records the detailed failure as usual.
+
+
+def run_auto_today_sync() -> int | None:
+    """Sync today only, synchronously. Returns the new run id, or None if skipped."""
+    today = date.today().isoformat()
+    with session_scope() as session:
+        tally_row = session.get(TallyConfigRecord, 1)
+        if tally_row is None:
+            logger.info("Auto-sync skipped: Tally connection is not configured.")
+            return None
+        tally_cfg = _tally_config_dict(tally_row)
+        running = (
+            session.query(SyncRunRecord)
+            .filter(SyncRunRecord.status == "running")
+            .one_or_none()
+        )
+        if running is not None:
+            logger.info(
+                "Auto-sync skipped: sync run #%s is already in progress.", running.id
+            )
+            return None
+
+    try:
+        outcome = _build_tally_client(tally_cfg).check_connection()
+    except Exception as err:  # noqa: BLE001 - auto-sync must never crash startup
+        logger.warning("Auto-sync skipped: Tally connection check failed (%s).", err)
+        return None
+    if not outcome.ok:
+        logger.warning("Auto-sync skipped: %s", outcome.message)
+        return None
+
+    run_id = sync_engine.create_run_record(
+        tally_host=tally_cfg["host"],
+        tally_port=tally_cfg["port"],
+        from_date=today,
+        to_date=today,
+        company_name=tally_cfg["company"],
+    )
+    logger.info("Auto-sync started run #%s for %s.", run_id, today)
+    sync_engine.run_sync(
+        run_id,
+        tally_cfg=tally_cfg,
+        client_factory=lambda cfg: _build_tally_client(cfg),
+        from_date=today,
+        to_date=today,
+        all_history=False,
+        meta_session_factory=session_scope,
+    )
+    return run_id
+
+
+def start_auto_today_sync() -> threading.Thread:
+    """Start today's auto-sync on a daemon thread so app startup never blocks."""
+
+    def _worker() -> None:
+        try:
+            run_auto_today_sync()
+        except Exception:  # noqa: BLE001 - logged; a manual sync can be retried
+            logger.exception(
+                "Auto-sync at startup failed; start a sync manually from the Sync page."
+            )
+
+    thread = threading.Thread(
+        target=_worker, daemon=True, name="langhar-auto-sync"
+    )
+    thread.start()
+    return thread
+
+
 # -- Endpoints ----------------------------------------------------------------
 
 
@@ -103,12 +194,7 @@ def start_run(
             detail=f"A sync run (#{running.id}) is already in progress.",
         )
 
-    tally_cfg = {
-        "host": tally_row.host,
-        "port": tally_row.port,
-        "company": tally_row.company,
-        "timeout_seconds": tally_row.timeout_seconds,
-    }
+    tally_cfg = _tally_config_dict(tally_row)
     run_id = sync_engine.create_run_record(
         tally_host=tally_cfg["host"],
         tally_port=tally_cfg["port"],

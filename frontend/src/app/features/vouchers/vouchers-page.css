@@ -21,6 +21,10 @@
   padding-inline: 0.95rem;
 }
 
+.voucher-gate-sync-error {
+  flex-basis: 100%;
+}
+
 .voucher-last-updated {
   color: var(--muted);
   font-size: 0.64rem;

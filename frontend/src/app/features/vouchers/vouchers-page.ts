@@ -13,11 +13,24 @@ import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { RouterLink } from '@angular/router';
-import { Subject, debounceTime, firstValueFrom, switchMap } from 'rxjs';
+import {
+  EMPTY,
+  Subject,
+  Subscription,
+  catchError,
+  debounceTime,
+  filter,
+  firstValueFrom,
+  interval,
+  switchMap,
+  takeWhile,
+  throwError,
+} from 'rxjs';
 import type { SaleRecord } from '../../core/models/bill.model';
 import type { VoucherItem, VoucherSummaryStats } from '../../core/models/tally-data.model';
 import { mapVoucherToSaleRecord, normalizeVehicleNumber } from '../../core/services/bill.mapper';
 import { BillService } from '../../core/services/bill.service';
+import { SyncService } from '../../core/services/sync.service';
 import { TallyDataService } from '../../core/services/tally-data.service';
 import { extractApiErrorMessage } from '../../core/utils/api-error';
 import {
@@ -60,17 +73,21 @@ type PdfAction =
 })
 export class VouchersPage implements OnDestroy {
   readonly tallyDataService = inject(TallyDataService);
+  private readonly syncService = inject(SyncService);
   private readonly billService = inject(BillService);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly loading = signal(true);
   readonly refreshing = signal(false);
+  readonly syncingToday = signal(false);
   readonly loadError = signal<string | null>(null);
   readonly pdfError = signal<string | null>(null);
+  readonly syncError = signal<string | null>(null);
   readonly lastLoadedAt = signal<Date | null>(null);
   private readonly detailCache = new Map<string, VoucherItem>();
   private readonly reloadTrigger$ = new Subject<void>();
+  private syncPollSubscription: Subscription | null = null;
 
   readonly pdfPreviewUrl = signal<SafeResourceUrl | null>(null);
   readonly pdfPreviewTitle = signal('');
@@ -224,6 +241,120 @@ export class VouchersPage implements OnDestroy {
     this.reloadTrigger$.next();
   }
 
+  /**
+   * Refresh button: sync today's data from Tally first (the daily sync),
+   * then reload vouchers from SQLite so new vouchers appear here.
+   * If a sync is already running (e.g. the startup auto-sync), wait for
+   * that run instead of starting another one.
+   */
+  refreshFromTally(): void {
+    if (this.syncingToday()) return;
+    this.syncError.set(null);
+    this.syncingToday.set(true);
+
+    const today = computeDateRange('today');
+    this.syncService
+      .start({ from_date: today.from, to_date: today.to, all_history: false })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (run) => this.pollTodaySync(run.id),
+        error: (err: HttpErrorResponse) => {
+          if (err.status === 409) {
+            this.pollRunningSync();
+            return;
+          }
+          this.finishTodaySync(
+            extractApiErrorMessage(
+              err,
+              "Could not sync today's data from Tally. Showing already-synced vouchers.",
+            ),
+          );
+        },
+      });
+  }
+
+  /** A sync run is already in progress: poll the latest running run. */
+  private pollRunningSync(): void {
+    this.syncService
+      .list(1)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (runs) => {
+          const running = runs.find((run) => run.status === 'running');
+          if (running) {
+            this.pollTodaySync(running.id);
+          } else {
+            this.finishTodaySync(
+              'A sync run is already in progress. Showing already-synced vouchers.',
+            );
+          }
+        },
+        error: () => {
+          this.finishTodaySync(
+            'A sync run is already in progress. Showing already-synced vouchers.',
+          );
+        },
+      });
+  }
+
+  private pollTodaySync(runId: number): void {
+    this.syncPollSubscription?.unsubscribe();
+    let consecutiveErrors = 0;
+    this.syncPollSubscription = interval(2000)
+      .pipe(
+        // Skip polls while the tab is hidden; resumes on the next tick once visible.
+        filter(() => typeof document === 'undefined' || !document.hidden),
+        switchMap(() =>
+          this.syncService.get(runId).pipe(
+            catchError((err: HttpErrorResponse) => {
+              consecutiveErrors += 1;
+              return consecutiveErrors >= 3 ? throwError(() => err) : EMPTY;
+            }),
+          ),
+        ),
+        takeWhile((run) => run.status === 'running', true),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (run) => {
+          consecutiveErrors = 0;
+          if (run.status === 'running') return;
+          if (run.status === 'succeeded') {
+            this.finishTodaySync();
+          } else if (run.status === 'partial') {
+            this.finishTodaySync(
+              run.error ||
+                "Today's sync finished with some errors. Showing the vouchers that did sync.",
+            );
+          } else {
+            this.finishTodaySync(
+              run.error ||
+                `Today's sync ${run.status}. Showing already-synced vouchers.`,
+            );
+          }
+        },
+        error: (err: HttpErrorResponse) => {
+          this.finishTodaySync(
+            extractApiErrorMessage(
+              err,
+              "Lost connection while syncing today's data from Tally. Showing already-synced vouchers.",
+            ),
+          );
+        },
+      });
+  }
+
+  private finishTodaySync(message?: string): void {
+    if (!this.syncingToday()) return;
+    this.syncPollSubscription?.unsubscribe();
+    this.syncPollSubscription = null;
+    this.syncingToday.set(false);
+    if (message) this.syncError.set(message);
+    // Reload from SQLite either way: a partial sync may have brought in
+    // some of today's vouchers, and a failed sync leaves the list unchanged.
+    this.loadVouchers();
+  }
+
   setSort(field: VoucherSortField): void {
     if (this.sortField() === field) {
       this.sortOrder.update((o) => (o === 'asc' ? 'desc' : 'asc'));
@@ -337,6 +468,7 @@ export class VouchersPage implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.syncPollSubscription?.unsubscribe();
     this.closePdfPreview();
   }
 

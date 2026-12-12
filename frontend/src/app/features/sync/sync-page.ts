@@ -27,6 +27,14 @@ function financialYearStartISO(today = new Date()): string {
   return `${year}-04-01`;
 }
 
+/** Monday of today's week (ISO weeks start on Monday), as a local ISO date. */
+function weekStartISO(today = new Date()): string {
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const daysSinceMonday = (start.getDay() + 6) % 7;
+  start.setDate(start.getDate() - daysSinceMonday);
+  return toISODate(start);
+}
+
 @Component({
   selector: 'app-sync-page',
   standalone: true,
@@ -110,7 +118,7 @@ export class SyncPage {
     handleTablistKeydown(event, TABS, this.activeTab(), (tab) => this.setTab(tab));
   }
 
-  applyWindowPreset(preset: 'fy' | 'month' | 'last30' | 'all'): void {
+  applyWindowPreset(preset: 'today' | 'week' | 'fy' | 'month' | 'last30' | 'all'): void {
     const today = new Date();
     const end = toISODate(today);
     if (preset === 'all') {
@@ -120,7 +128,11 @@ export class SyncPage {
       return;
     }
     this.allHistory.set(false);
-    if (preset === 'fy') {
+    if (preset === 'today') {
+      this.fromDate.set(end);
+    } else if (preset === 'week') {
+      this.fromDate.set(weekStartISO(today));
+    } else if (preset === 'fy') {
       this.fromDate.set(financialYearStartISO(today));
     } else if (preset === 'month') {
       this.fromDate.set(toISODate(new Date(today.getFullYear(), today.getMonth(), 1)));

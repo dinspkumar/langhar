@@ -2,6 +2,7 @@
 
 import sys
 import time
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -165,3 +166,119 @@ def test_cancel_active_sync_run(client):
     assert finished["status"] == "cancelled"
     assert finished["error"] == "Cancelled by user."
     assert not sync_engine.is_run_active(run_id)
+
+
+# -- Auto-sync today at app startup -------------------------------------------
+
+
+def test_auto_sync_startup_env_toggle(monkeypatch):
+    from app.core.config import auto_sync_today_on_startup
+
+    monkeypatch.delenv("LANGHAR_AUTO_SYNC_ON_STARTUP", raising=False)
+    assert auto_sync_today_on_startup() is True
+    monkeypatch.setenv("LANGHAR_AUTO_SYNC_ON_STARTUP", "0")
+    assert auto_sync_today_on_startup() is False
+    monkeypatch.setenv("LANGHAR_AUTO_SYNC_ON_STARTUP", "off")
+    assert auto_sync_today_on_startup() is False
+    monkeypatch.setenv("LANGHAR_AUTO_SYNC_ON_STARTUP", "1")
+    assert auto_sync_today_on_startup() is True
+
+
+def test_auto_sync_skipped_without_tally_config(client):
+    from app.api import sync as sync_api
+
+    assert sync_api.run_auto_today_sync() is None
+    assert client.get("/api/sync/runs").json() == []
+
+
+def test_auto_sync_skipped_when_run_already_running(client, monkeypatch):
+    from app.api import sync as sync_api
+
+    configure_tally(client)
+    patch_seams(monkeypatch)
+    with session_scope() as session:
+        session.add(SyncRunRecord(status="running", steps=[], counts={}))
+
+    assert sync_api.run_auto_today_sync() is None
+    runs = client.get("/api/sync/runs").json()
+    assert len(runs) == 1 and runs[0]["status"] == "running"
+
+
+def test_auto_sync_skipped_when_tally_unreachable(client, monkeypatch):
+    from app.api import sync as sync_api
+
+    configure_tally(client)
+    # Ambiguous company -> check_connection() reports ok=False.
+    patch_seams(monkeypatch, FakeTallyClient(ambiguous=True))
+
+    assert sync_api.run_auto_today_sync() is None
+    assert client.get("/api/sync/runs").json() == []
+
+
+def test_auto_sync_today_runs_single_day_window(client, monkeypatch):
+    from app.api import sync as sync_api
+
+    configure_tally(client)
+    fake = patch_seams(monkeypatch)
+
+    thread = sync_api.start_auto_today_sync()
+    thread.join(timeout=10.0)
+    assert not thread.is_alive()
+
+    today = date.today().isoformat()
+    runs = client.get("/api/sync/runs").json()
+    assert len(runs) == 1
+    assert runs[0]["from_date"] == today and runs[0]["to_date"] == today
+    assert runs[0]["status"] == "succeeded"
+    # The fake's vouchers are dated 2024, so a today window queries no rows.
+    assert fake.voucher_calls == [(today.replace("-", ""), today.replace("-", ""))]
+
+
+def _startup_runs(tmp_path, monkeypatch, enabled):
+    """Seed a Tally config, start the app (lifespan), return its sync runs."""
+    from fastapi.testclient import TestClient
+
+    from app.core import meta_db
+    from app.core.meta_db import init_meta_db
+    from app.main import app
+    from app.models.meta import TallyConfigRecord
+
+    monkeypatch.setenv("LANGHAR_DB_PATH", str(tmp_path / "langhar.db"))
+    monkeypatch.delenv("META_DB_PATH", raising=False)
+    monkeypatch.setenv("LANGHAR_AUTO_SYNC_ON_STARTUP", "1" if enabled else "0")
+    for engine in meta_db._engines.values():
+        engine.dispose()
+    meta_db._engines.clear()
+    meta_db._sessionmakers.clear()
+
+    init_meta_db()
+    with session_scope() as session:
+        session.add(
+            TallyConfigRecord(
+                id=1, host="localhost", port=9000, company="", timeout_seconds=5
+            )
+        )
+    patch_seams(monkeypatch)
+
+    with TestClient(app) as startup_client:
+        deadline = time.time() + 10.0
+        runs = []
+        while time.time() < deadline:
+            runs = startup_client.get("/api/sync/runs").json()
+            if not runs or runs[0]["status"] != "running":
+                break
+            time.sleep(0.05)
+    return runs
+
+
+def test_app_startup_auto_syncs_today(tmp_path, monkeypatch):
+    runs = _startup_runs(tmp_path, monkeypatch, enabled=True)
+
+    today = date.today().isoformat()
+    assert len(runs) == 1
+    assert runs[0]["from_date"] == today and runs[0]["to_date"] == today
+    assert runs[0]["status"] == "succeeded"
+
+
+def test_app_startup_auto_sync_disabled_by_env(tmp_path, monkeypatch):
+    assert _startup_runs(tmp_path, monkeypatch, enabled=False) == []

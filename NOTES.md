@@ -29,4 +29,5 @@
 - **Idempotency:** Documents are keyed by Tally GUID (or deterministic SHA-256 `synthetic-*` IDs when Tally supplies no GUID). Vouchers embed `entries` and `inventory_entries` atomically.
 - **Trial Balance:** Uses Tally's native trial balance when returned (`source = 'tally'`), otherwise derives balances in integer paise from synced ledgers and voucher entries (`source = 'derived'`).
 - **Storage:** `sync_runs`, `tally_config`, `company_profile`, and `tally_docs` all live in local SQLite (`langhar.db`) with WAL mode and `synchronous=NORMAL`.
+- **Auto-sync on startup:** When the backend starts, today's Tally data syncs in the background (From = To = today) so today's vouchers are ready for invoice/delivery-note PDFs. Skipped when Tally is unconfigured, another run is in progress, or Tally Prime is unreachable. Disable with `LANGHAR_AUTO_SYNC_ON_STARTUP=0`.
 - **Single-Server Mode:** Once `frontend/` is built (`npm run build`), FastAPI serves the Angular bundle at `/` via `app.frontend(...)`.

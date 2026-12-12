@@ -53,6 +53,19 @@ def db_path() -> Path:
     return data_dir() / "langhar.db"
 
 
+def auto_sync_today_on_startup() -> bool:
+    """Whether to sync today's Tally data automatically when the app starts.
+
+    Enabled by default; set ``LANGHAR_AUTO_SYNC_ON_STARTUP=0`` to disable.
+    """
+    return (os.getenv("LANGHAR_AUTO_SYNC_ON_STARTUP") or "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 def cors_origins() -> tuple[str, ...]:
     raw = os.getenv("CORS_ORIGINS")
     if raw:

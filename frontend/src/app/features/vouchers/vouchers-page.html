@@ -28,13 +28,29 @@
     message="Run a sync from Tally Prime to pull vouchers into Langhar, then browse them and generate invoice or delivery-note PDFs here."
     icon="receipt_long"
   >
+    @if (syncError(); as err) {
+      <div class="alert-banner alert-error voucher-gate-sync-error" role="alert">
+        <span class="material-symbols-outlined" aria-hidden="true">error</span>
+        <div class="alert-content">{{ err }}</div>
+      </div>
+    }
     <a class="button" routerLink="/sync">
       <span class="material-symbols-outlined" aria-hidden="true">sync</span>
       Sync from Tally
     </a>
-    <button class="button-quiet" type="button" (click)="loadVouchers()">
+    <button
+      class="button-quiet"
+      type="button"
+      title="Sync today's data from Tally, then reload vouchers"
+      [disabled]="syncingToday()"
+      (click)="refreshFromTally()"
+    >
       <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
-      Refresh
+      @if (syncingToday()) {
+        Syncing today…
+      } @else {
+        Refresh
+      }
     </button>
   </app-page-gate>
 } @else {
@@ -58,11 +74,16 @@
           <button
             class="voucher-refresh-button"
             type="button"
-            (click)="loadVouchers()"
-            [disabled]="loading() || refreshing()"
+            title="Sync today's data from Tally, then reload vouchers"
+            (click)="refreshFromTally()"
+            [disabled]="loading() || refreshing() || syncingToday()"
           >
             <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
-            Refresh
+            @if (syncingToday()) {
+              Syncing today…
+            } @else {
+              Refresh
+            }
           </button>
           @if (lastLoadedAt(); as updatedAt) {
             <span class="voucher-last-updated" aria-live="polite">
@@ -75,6 +96,21 @@
         </div>
       </div>
     </header>
+
+    @if (syncError(); as err) {
+      <div class="alert-banner alert-error" role="alert">
+        <span class="material-symbols-outlined" aria-hidden="true">error</span>
+        <div class="alert-content">{{ err }}</div>
+        <button
+          class="alert-close"
+          type="button"
+          (click)="syncError.set(null)"
+          aria-label="Dismiss"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">close</span>
+        </button>
+      </div>
+    }
 
     @if (pdfError(); as err) {
       <div class="alert-banner alert-error" role="alert">
