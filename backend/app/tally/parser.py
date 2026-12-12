@@ -472,6 +472,27 @@ def parse_inventory_entries(raw_entries: Any) -> list[dict[str, Any]]:
     return items
 
 
+def classify_tax_bucket(ledger_name: str) -> str | None:
+    """Classify a ledger name into a tax bucket, or None if it is not a tax/charge.
+
+    Order matters (first match wins): ``cgst`` -> ``sgst``/``utgst`` ->
+    ``igst`` -> round-off -> freight-like charges (``other_charges``).
+    Callers decide sign handling (round-off is signed, the rest use abs).
+    """
+    name_lower = ledger_name.lower()
+    if "cgst" in name_lower:
+        return "cgst"
+    if "sgst" in name_lower or "utgst" in name_lower:
+        return "sgst"
+    if "igst" in name_lower:
+        return "igst"
+    if "round" in name_lower and "off" in name_lower:
+        return "round_off"
+    if any(k in name_lower for k in ("freight", "shipping", "delivery", "packing", "tcs")):
+        return "other_charges"
+    return None
+
+
 def parse_ledger_entries(raw_entries: Any) -> tuple[list[dict[str, Any]], dict[str, float]]:
     ledgers = []
     taxes = {"cgst": 0.0, "sgst": 0.0, "igst": 0.0, "round_off": 0.0, "other_charges": 0.0}
@@ -484,17 +505,11 @@ def parse_ledger_entries(raw_entries: Any) -> tuple[list[dict[str, Any]], dict[s
         raw_amount = safe_float(entry.get("AMOUNT"))
         is_positive = safe_str(entry.get("ISDEEMEDPOSITIVE")).lower() in ("yes", "true", "1")
         abs_amount = abs(raw_amount)
-        name_lower = ledger_name.lower()
-        if "cgst" in name_lower:
-            taxes["cgst"] += abs_amount
-        elif "sgst" in name_lower or "utgst" in name_lower:
-            taxes["sgst"] += abs_amount
-        elif "igst" in name_lower:
-            taxes["igst"] += abs_amount
-        elif "round" in name_lower and "off" in name_lower:
-            taxes["round_off"] += raw_amount
-        elif any(c in name_lower for c in ["freight", "shipping", "delivery", "packing", "tcs"]):
-            taxes["other_charges"] += abs_amount
+        bucket = classify_tax_bucket(ledger_name)
+        if bucket == "round_off":
+            taxes[bucket] += raw_amount
+        elif bucket is not None:
+            taxes[bucket] += abs_amount
         ledgers.append({
             "ledger_name": ledger_name,
             "amount": abs_amount,

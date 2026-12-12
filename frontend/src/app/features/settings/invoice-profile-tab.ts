@@ -63,10 +63,9 @@ function profileSnapshot(profile: CompanyProfile): CompanyProfileUpdate {
 
 @Component({
   selector: 'app-invoice-profile-tab',
-  standalone: true,
   imports: [FormsModule, PageGate],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  styleUrls: ['../../styles/settings.css', './invoice-profile-tab.css'],
+  styleUrl: './invoice-profile-tab.css',
   templateUrl: './invoice-profile-tab.html',
 })
 export class InvoiceProfileTab implements OnDestroy {

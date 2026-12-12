@@ -11,7 +11,6 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 # Ensure `backend/` is importable when running `python backend/launcher.py` from repo root.
@@ -22,6 +21,7 @@ if str(_THIS_DIR) not in sys.path:
 import uvicorn  # noqa: E402
 
 from app.core.config import data_dir, is_frozen  # noqa: E402
+from app.core.logging_setup import configure_logging  # noqa: E402
 from app.main import app  # noqa: E402
 
 logger = logging.getLogger("langhar.launcher")
@@ -59,29 +59,7 @@ def _load_env_files() -> None:
 
 def _configure_logging(log_level: str) -> None:
     level = getattr(logging, log_level.upper(), logging.INFO)
-    handlers: list[logging.Handler] = []
-    if sys.stderr is not None:
-        handlers.append(logging.StreamHandler(sys.stderr))
-    try:
-        log_dir = data_dir() / "logs"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        handlers.append(
-            RotatingFileHandler(
-                log_dir / "langhar.log",
-                maxBytes=2 * 1024 * 1024,
-                backupCount=3,
-                encoding="utf-8",
-            )
-        )
-    except OSError:
-        pass
-
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        handlers=handlers or None,
-        force=True,
-    )
+    configure_logging(level, stream=True)
 
 
 def _wait_for_server(
@@ -214,12 +192,18 @@ def main(argv: list[str] | None = None) -> int:
 
         logger.info("Starting Langhar server on http://%s:%d/ (data dir: %s)", connect_host, args.port, data_dir())
 
+        # Pin the plain-HTTP implementations explicitly: the packaged build
+        # ships uvicorn without [standard] extras (no uvloop/httptools/
+        # websockets), and "auto" would only fall back to these anyway.
         config = uvicorn.Config(
             app,
             host=args.host,
             port=args.port,
             log_level=args.log_level,
             log_config=None,
+            loop="asyncio",
+            http="h11",
+            ws="none",
         )
         server = uvicorn.Server(config)
 

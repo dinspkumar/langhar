@@ -2,6 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import type { SaleRecord } from '../models/bill.model';
+import { downloadBlob } from '../utils/download-utils';
 
 @Injectable({ providedIn: 'root' })
 export class BillService {
@@ -19,24 +20,13 @@ export class BillService {
     );
   }
 
-  private saveBlob(blob: Blob, filename: string): void {
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  }
-
   async downloadPdf(sale: SaleRecord): Promise<void> {
     const blob = await this.generateInvoicePdf(sale);
-    this.saveBlob(blob, `invoice-${sale.voucherNumber || 'invoice'}.pdf`);
+    downloadBlob(blob, `invoice-${sale.voucherNumber || 'invoice'}.pdf`, 60000);
   }
 
   async downloadDeliveryNotePdf(sale: SaleRecord): Promise<void> {
     const blob = await this.generateDeliveryNotePdf(sale);
-    this.saveBlob(blob, `delivery-note-${sale.voucherNumber || 'challan'}.pdf`);
+    downloadBlob(blob, `delivery-note-${sale.voucherNumber || 'challan'}.pdf`, 60000);
   }
 }

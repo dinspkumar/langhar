@@ -13,6 +13,7 @@ import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { RouterLink } from '@angular/router';
+import { triggerDownload } from '../../core/utils/download-utils';
 import {
   EMPTY,
   Subject,
@@ -48,6 +49,7 @@ export type VoucherSortField = 'date' | 'voucher_number' | 'party' | 'amount' | 
 export type SortOrder = 'asc' | 'desc';
 export const DEFAULT_VOUCHER_TYPES = ['RICE SALES', 'RICE SALES TAXABLE'] as const;
 const DEFAULT_VOUCHER_TYPE_KEYS = DEFAULT_VOUCHER_TYPES.map((type) => type.toLowerCase());
+const DEFAULT_DATE_PRESET = 'today' as const;
 type PdfAction =
   | 'view-invoice'
   | 'view-delivery-note'
@@ -56,7 +58,6 @@ type PdfAction =
 
 @Component({
   selector: 'app-vouchers-page',
-  standalone: true,
   imports: [
     DatePipe,
     DecimalPipe,
@@ -115,9 +116,9 @@ export class VouchersPage implements OnDestroy {
   readonly voucherSearch = signal('');
   readonly searchQuery = signal('');
   readonly filterVoucherTypes = signal<string[]>([...DEFAULT_VOUCHER_TYPE_KEYS]);
-  readonly filterDatePreset = signal<DatePreset>('all');
-  readonly filterFromDate = signal('');
-  readonly filterToDate = signal('');
+  readonly filterDatePreset = signal<DatePreset>(DEFAULT_DATE_PRESET);
+  readonly filterFromDate = signal(computeDateRange(DEFAULT_DATE_PRESET).from);
+  readonly filterToDate = signal(computeDateRange(DEFAULT_DATE_PRESET).to);
   readonly sortField = signal<VoucherSortField>('date');
   readonly sortOrder = signal<SortOrder>('desc');
 
@@ -146,7 +147,7 @@ export class VouchersPage implements OnDestroy {
     let count = 0;
     if (this.voucherSearch().trim()) count++;
     if (!this.isDefaultVoucherTypeSelection()) count++;
-    if (this.filterDatePreset() !== 'all') count++;
+    if (this.filterDatePreset() !== DEFAULT_DATE_PRESET) count++;
     return count;
   });
 
@@ -404,9 +405,10 @@ export class VouchersPage implements OnDestroy {
     this.voucherSearch.set('');
     this.searchQuery.set('');
     this.filterVoucherTypes.set([...DEFAULT_VOUCHER_TYPE_KEYS]);
-    this.filterDatePreset.set('all');
-    this.filterFromDate.set('');
-    this.filterToDate.set('');
+    this.filterDatePreset.set(DEFAULT_DATE_PRESET);
+    const { from, to } = computeDateRange(DEFAULT_DATE_PRESET);
+    this.filterFromDate.set(from);
+    this.filterToDate.set(to);
     this.currentPage.set(1);
   }
 
@@ -459,12 +461,7 @@ export class VouchersPage implements OnDestroy {
 
   downloadPdfPreview(): void {
     if (!this.pdfObjectUrl || !this.pdfPreviewFilename()) return;
-    const link = document.createElement('a');
-    link.href = this.pdfObjectUrl;
-    link.download = this.pdfPreviewFilename();
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    triggerDownload(this.pdfObjectUrl, this.pdfPreviewFilename());
   }
 
   ngOnDestroy(): void {

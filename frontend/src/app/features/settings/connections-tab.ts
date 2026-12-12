@@ -21,10 +21,8 @@ interface FormSnapshot {
 
 @Component({
   selector: 'app-connections-tab',
-  standalone: true,
   imports: [FormsModule, PageGate],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  styleUrl: '../../styles/settings.css',
   templateUrl: './connections-tab.html',
 })
 export class ConnectionsTab {

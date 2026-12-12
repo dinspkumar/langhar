@@ -4,6 +4,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ExportImportService } from '../../core/services/export-import.service';
 import { SyncService } from '../../core/services/sync.service';
 import { extractApiErrorMessage } from '../../core/utils/api-error';
+import { downloadBlob } from '../../core/utils/download-utils';
 
 async function transferErrorMessage(err: HttpErrorResponse, fallback: string): Promise<string> {
   const body: unknown = err?.error;
@@ -56,7 +57,6 @@ function filenameFromContentDisposition(header: string | null): string | null {
 
 @Component({
   selector: 'app-backup-panel',
-  standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="backup-stack">
@@ -347,17 +347,6 @@ export class BackupPanel {
   }
 
   private saveBlob(blob: Blob, filename: string): void {
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.style.display = 'none';
-    document.body.appendChild(anchor);
-    try {
-      anchor.click();
-    } finally {
-      anchor.remove();
-      URL.revokeObjectURL(url);
-    }
+    downloadBlob(blob, filename);
   }
 }

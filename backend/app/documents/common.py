@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import re
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -64,11 +65,8 @@ def font_dir() -> Path:
 
 
 def logo_path() -> Optional[Path]:
-    for name in ("langhar-logo.jpg", "pdf-logo.png"):
-        path = asset_dir() / name
-        if path.exists():
-            return path
-    return None
+    path = asset_dir() / "langhar-logo.jpg"
+    return path if path.exists() else None
 
 
 @lru_cache(maxsize=4)
@@ -83,49 +81,64 @@ def _logo_dimensions(path_str: str) -> Tuple[int, int]:
 
 # ---------- Fonts ----------
 _FONT_REGISTERED = False
+_FONT_LOCK = threading.Lock()
+# Resolved font names, computed once by register_fonts(). font_name() is
+# called dozens of times per PDF; resolving via Path.exists() each time cost
+# ~90 stat() calls per render. Bundled assets do not change at runtime, so a
+# one-time resolution is safe.
+_RESOLVED_FONTS: Dict[Tuple[bool, bool], str] = {}
 
 
 def register_fonts() -> None:
     global _FONT_REGISTERED
     if _FONT_REGISTERED:
         return
-    fd = font_dir()
-    for pdf_name, filename in (
-        ("IBMPlexSans", "IBMPlexSans-Regular.ttf"),
-        ("IBMPlexSans-Bold", "IBMPlexSans-Bold.ttf"),
-        ("IBMPlexMono", "IBMPlexMono-Regular.ttf"),
-        ("IBMPlexMono-Bold", "IBMPlexMono-Bold.ttf"),
-    ):
-        path = fd / filename
-        if path.exists():
-            pdfmetrics.registerFont(TTFont(pdf_name, str(path)))
-    if (fd / "IBMPlexSans-Regular.ttf").exists() and (fd / "IBMPlexSans-Bold.ttf").exists():
-        pdfmetrics.registerFontFamily(
-            "IBMPlexSans",
-            normal="IBMPlexSans",
-            bold="IBMPlexSans-Bold",
+    with _FONT_LOCK:
+        if _FONT_REGISTERED:
+            return
+        fd = font_dir()
+        present: Dict[str, bool] = {}
+        for pdf_name, filename in (
+            ("IBMPlexSans", "IBMPlexSans-Regular.ttf"),
+            ("IBMPlexSans-Bold", "IBMPlexSans-Bold.ttf"),
+            ("IBMPlexMono", "IBMPlexMono-Regular.ttf"),
+            ("IBMPlexMono-Bold", "IBMPlexMono-Bold.ttf"),
+        ):
+            path = fd / filename
+            present[pdf_name] = path.exists()
+            if present[pdf_name]:
+                pdfmetrics.registerFont(TTFont(pdf_name, str(path)))
+        if present["IBMPlexSans"] and present["IBMPlexSans-Bold"]:
+            pdfmetrics.registerFontFamily(
+                "IBMPlexSans",
+                normal="IBMPlexSans",
+                bold="IBMPlexSans-Bold",
+            )
+        if present["IBMPlexMono"] and present["IBMPlexMono-Bold"]:
+            pdfmetrics.registerFontFamily(
+                "IBMPlexMono",
+                normal="IBMPlexMono",
+                bold="IBMPlexMono-Bold",
+            )
+        _RESOLVED_FONTS.update(
+            {
+                (False, False): "IBMPlexSans" if present["IBMPlexSans"] else "Helvetica",
+                (False, True): "IBMPlexSans-Bold" if present["IBMPlexSans-Bold"] else "Helvetica-Bold",
+                (True, False): "IBMPlexMono" if present["IBMPlexMono"] else "Courier",
+                (True, True): "IBMPlexMono-Bold" if present["IBMPlexMono-Bold"] else "Courier-Bold",
+            }
         )
-    if (fd / "IBMPlexMono-Regular.ttf").exists() and (fd / "IBMPlexMono-Bold.ttf").exists():
-        pdfmetrics.registerFontFamily(
-            "IBMPlexMono",
-            normal="IBMPlexMono",
-            bold="IBMPlexMono-Bold",
-        )
-    _FONT_REGISTERED = True
+        _FONT_REGISTERED = True
 
 
 def font_name(bold: bool = False) -> str:
     register_fonts()
-    if bold:
-        return "IBMPlexSans-Bold" if (font_dir() / "IBMPlexSans-Bold.ttf").exists() else "Helvetica-Bold"
-    return "IBMPlexSans" if (font_dir() / "IBMPlexSans-Regular.ttf").exists() else "Helvetica"
+    return _RESOLVED_FONTS[(False, bold)]
 
 
 def mono_font_name(bold: bool = False) -> str:
     register_fonts()
-    if bold:
-        return "IBMPlexMono-Bold" if (font_dir() / "IBMPlexMono-Bold.ttf").exists() else "Courier-Bold"
-    return "IBMPlexMono" if (font_dir() / "IBMPlexMono-Regular.ttf").exists() else "Courier"
+    return _RESOLVED_FONTS[(True, bold)]
 
 
 # ---------- Colors (print-safe high-contrast slate palette) ----------
@@ -393,7 +406,7 @@ def p_esc(text: Any, style: ParagraphStyle) -> Paragraph:
 
 
 # ---------- Paragraph styles ----------
-def make_styles(density: dict) -> dict[str, ParagraphStyle]:
+def _build_styles(density: dict) -> dict[str, ParagraphStyle]:
     company_sub = ParagraphStyle(
         "companySub",
         fontName=font_name(False),
@@ -520,6 +533,23 @@ def make_styles(density: dict) -> dict[str, ParagraphStyle]:
             leading=density["item_font_size"] + 2.5,
         ),
     }
+
+
+# Only ``itemCell`` depends on the density (``item_font_size``); every other
+# style is static, and ``PDF_DENSITY`` is never mutated in-process. Cache the
+# built styles per item font size instead of rebuilding ~15 ParagraphStyle
+# objects on every render. Callers get a shallow copy of the mapping (the
+# style objects themselves are shared and treated as immutable).
+_STYLES_CACHE: Dict[Any, dict[str, ParagraphStyle]] = {}
+
+
+def make_styles(density: dict) -> dict[str, ParagraphStyle]:
+    key = density["item_font_size"]
+    cached = _STYLES_CACHE.get(key)
+    if cached is None:
+        cached = _build_styles(density)
+        _STYLES_CACHE[key] = cached
+    return dict(cached)
 
 
 # ---------- Shared Header & Info Card ----------
@@ -761,6 +791,28 @@ def build_company_header(
     return flowables
 
 
+@lru_cache(maxsize=1)
+def _continuation_styles() -> Tuple[ParagraphStyle, ParagraphStyle]:
+    """Static continuation-header styles, built once (treated as immutable)."""
+    return (
+        ParagraphStyle(
+            "contHeaderLeft",
+            fontName=font_name(True),
+            fontSize=7.5,
+            textColor=INK,
+            leading=9.5,
+        ),
+        ParagraphStyle(
+            "contHeaderRight",
+            fontName=font_name(True),
+            fontSize=7.5,
+            textColor=BORDER_DARK,
+            leading=9.5,
+            alignment=TA_RIGHT,
+        ),
+    )
+
+
 def build_continuation_header(
     profile: Dict[str, Any],
     styles: dict[str, ParagraphStyle],
@@ -769,21 +821,7 @@ def build_continuation_header(
     """Build a compact single-line header for continuation pages (Page 2+)."""
     company_upper = (profile.get("company_name") or "").strip().upper()
     left_label = f"{BRAND_TITLE}  \u2014  {company_upper}" if company_upper else BRAND_TITLE
-    left_style = ParagraphStyle(
-        "contHeaderLeft",
-        fontName=font_name(True),
-        fontSize=7.5,
-        textColor=INK,
-        leading=9.5,
-    )
-    right_style = ParagraphStyle(
-        "contHeaderRight",
-        fontName=font_name(True),
-        fontSize=7.5,
-        textColor=BORDER_DARK,
-        leading=9.5,
-        alignment=TA_RIGHT,
-    )
+    left_style, right_style = _continuation_styles()
     row = Table(
         [[p_esc(left_label, left_style), p_esc(f"{doc_title} (CONT.)", right_style)]],
         colWidths=[CONTENT_WIDTH * 0.68, CONTENT_WIDTH * 0.32],
@@ -869,6 +907,37 @@ def build_party_info_table(
     return info_table
 
 
+@lru_cache(maxsize=1)
+def _signature_styles() -> Tuple[ParagraphStyle, ParagraphStyle, ParagraphStyle]:
+    """Static signature-block styles, built once (treated as immutable)."""
+    return (
+        ParagraphStyle(
+            "sigTopBold",
+            fontName=font_name(True),
+            fontSize=7.0,
+            textColor=INK,
+            leading=9.0,
+            alignment=TA_CENTER,
+        ),
+        ParagraphStyle(
+            "sigTopNote",
+            fontName=font_name(False),
+            fontSize=6.5,
+            textColor=TEXT_MUTED,
+            leading=8.5,
+            alignment=TA_CENTER,
+        ),
+        ParagraphStyle(
+            "sigBoxLabel",
+            fontName=font_name(False),
+            fontSize=7.0,
+            textColor=INK_MUTED,
+            leading=9.0,
+            alignment=TA_CENTER,
+        ),
+    )
+
+
 def build_signature_block(
     left_label: str,
     right_label: str,
@@ -884,30 +953,7 @@ def build_signature_block(
     box_w = round((CONTENT_WIDTH - gap_w) / 2.0, 2)
     inner_w = box_w - 24.0  # 12pt left/right padding inside each box
 
-    top_bold_style = ParagraphStyle(
-        "sigTopBold",
-        fontName=font_name(True),
-        fontSize=7.0,
-        textColor=INK,
-        leading=9.0,
-        alignment=TA_CENTER,
-    )
-    top_note_style = ParagraphStyle(
-        "sigTopNote",
-        fontName=font_name(False),
-        fontSize=6.5,
-        textColor=TEXT_MUTED,
-        leading=8.5,
-        alignment=TA_CENTER,
-    )
-    label_style = ParagraphStyle(
-        "sigBoxLabel",
-        fontName=font_name(False),
-        fontSize=7.0,
-        textColor=INK_MUTED,
-        leading=9.0,
-        alignment=TA_CENTER,
-    )
+    top_bold_style, top_note_style, label_style = _signature_styles()
 
     def _make_box(top_text: str, top_bold: bool, label_text: str) -> Table:
         top_cell: Any = ""
@@ -1045,7 +1091,6 @@ def render_document(
     build_story,
     build_header,
     footer_text: str,
-    total_pages_holder: Optional[Dict[str, int]] = None,
     build_cont_header=None,
     pdf_title: str = "",
     pdf_author: str = "",
@@ -1134,6 +1179,4 @@ def render_document(
             *args, footer_text=footer_text, **kwargs
         ),
     )
-    if total_pages_holder is not None:
-        total_pages_holder["total"] = doc.page
     return buffer.getvalue()

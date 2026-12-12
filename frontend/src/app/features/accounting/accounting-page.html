@@ -164,19 +164,25 @@
           />
         }
         @case ('ledgers') {
-          <app-ledgers-tab [ledgers]="ledgers()" [groups]="ledgerGroups()" />
+          @defer (when activeTab() === 'ledgers') {
+            <app-ledgers-tab [ledgers]="ledgers()" [groups]="ledgerGroups()" />
+          }
         }
         @case ('stock-items') {
-          <app-stock-items-tab [stockItems]="stockItems()" [groups]="stockGroups()" />
+          @defer (when activeTab() === 'stock-items') {
+            <app-stock-items-tab [stockItems]="stockItems()" [groups]="stockGroups()" />
+          }
         }
         @case ('masters') {
-          <app-masters-tab
-            [companies]="companies()"
-            [units]="units()"
-            [godowns]="godowns()"
-            [ledgerGroups]="masterLedgerGroups()"
-            [stockGroups]="masterStockGroups()"
-          />
+          @defer (when activeTab() === 'masters') {
+            <app-masters-tab
+              [companies]="companies()"
+              [units]="units()"
+              [godowns]="godowns()"
+              [ledgerGroups]="masterLedgerGroups()"
+              [stockGroups]="masterStockGroups()"
+            />
+          }
         }
       }
     </div>

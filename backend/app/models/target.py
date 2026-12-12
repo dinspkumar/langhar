@@ -1,9 +1,9 @@
-"""Firestore target collections, precision helpers, and document helpers.
+"""SQLite target collections (``tally_docs``), precision helpers, and document helpers.
 
 Money and quantities are stored using **both** exact decimal strings (e.g.
 ``"1250.50"``) and integer minor units (``*_paise`` for 2-decimal money,
 ``*_milli`` for 3-decimal quantities) so arithmetic has zero floating-point
-drift and numeric range/sort queries remain possible in Firestore.
+drift and numeric range/sort queries remain possible in SQLite.
 
 Signed-money convention throughout: **positive = Dr, negative = Cr**.
 """
@@ -102,7 +102,7 @@ def qty_fields(field: str, value: Any) -> dict[str, Any]:
 
 
 def safe_doc_id(raw: str) -> str:
-    """Ensure a string is a valid Firestore document ID (no '/', '.', '..')."""
+    """Ensure a string is a safe ``tally_docs`` document ID, else a hashed fallback."""
     text = (raw or "").strip()
     if (
         text

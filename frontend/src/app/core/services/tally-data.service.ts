@@ -18,12 +18,9 @@ export class TallyDataService {
 
   readonly vouchers = signal<VoucherItem[]>([]);
   readonly voucherTypes = signal<string[]>([]);
-  readonly overview = signal<TallyOverviewResponse | null>(null);
 
   getOverview(): Observable<TallyOverviewResponse> {
-    return this.http
-      .get<TallyOverviewResponse>('/api/tally/overview')
-      .pipe(tap((data) => this.overview.set(data)));
+    return this.http.get<TallyOverviewResponse>('/api/tally/overview');
   }
 
   getVouchers(filters?: {

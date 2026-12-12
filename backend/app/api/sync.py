@@ -136,7 +136,7 @@ def run_auto_today_sync() -> int | None:
         from_date=today,
         to_date=today,
         company_name=tally_cfg["company"],
-    )
+    ).id
     logger.info("Auto-sync started run #%s for %s.", run_id, today)
     sync_engine.run_sync(
         run_id,
@@ -195,13 +195,14 @@ def start_run(
         )
 
     tally_cfg = _tally_config_dict(tally_row)
-    run_id = sync_engine.create_run_record(
+    run_row = sync_engine.create_run_record(
         tally_host=tally_cfg["host"],
         tally_port=tally_cfg["port"],
         from_date=payload.from_date or "",
         to_date=payload.to_date or "",
         company_name=tally_cfg["company"],
     )
+    run_id = run_row.id
 
     def _execute() -> None:
         sync_engine.run_sync(
@@ -216,10 +217,7 @@ def start_run(
 
     background_tasks.add_task(_execute)
 
-    with session_scope() as fresh:
-        row = fresh.get(SyncRunRecord, run_id)
-        assert row is not None
-        return _to_out(row)
+    return _to_out(run_row)
 
 
 @router.get("/runs", response_model=list[SyncRunOut])

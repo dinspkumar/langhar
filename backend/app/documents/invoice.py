@@ -1,7 +1,8 @@
 """Invoice PDF generation with ReportLab."""
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from functools import lru_cache
+from typing import Any, Dict, List, Tuple
 
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import (
@@ -37,6 +38,56 @@ from app.documents.common import (
     p_esc,
     render_document,
 )
+
+
+@lru_cache(maxsize=1)
+def _summary_styles() -> Tuple[ParagraphStyle, ParagraphStyle, ParagraphStyle, ParagraphStyle, ParagraphStyle]:
+    """Static summary-card styles (qty label/value, words label/value, E&OE note).
+
+    Built once and shared across renders; treated as immutable.
+    """
+    return (
+        ParagraphStyle(
+            "invQtyLabel",
+            fontName=font_name(True),
+            fontSize=6.2,
+            textColor=TEXT_MUTED,
+            leading=8,
+            characterSpacing=0.6,
+            spaceAfter=1,
+        ),
+        ParagraphStyle(
+            "invTotalQty",
+            fontName=font_name(True),
+            fontSize=8.5,
+            textColor=INK,
+            leading=10.5,
+            spaceAfter=5,
+        ),
+        ParagraphStyle(
+            "wordsLabel",
+            fontName=font_name(True),
+            fontSize=6.2,
+            textColor=TEXT_MUTED,
+            leading=8,
+            characterSpacing=0.6,
+            spaceAfter=1.5,
+        ),
+        ParagraphStyle(
+            "wordsVal",
+            fontName=font_name(False),
+            fontSize=7.5,
+            textColor=INK_MUTED,
+            leading=9.5,
+        ),
+        ParagraphStyle(
+            "invEoeNote",
+            fontName=font_name(False),
+            fontSize=6.5,
+            textColor=TEXT_MUTED,
+            leading=8.5,
+        ),
+    )
 
 
 def _invoice_doc_title(sale: Dict[str, Any]) -> str:
@@ -150,44 +201,14 @@ def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, s
     # Left side of summary card: Total Qty (when present) + Amount in Words
     left_summary_w = round(CONTENT_WIDTH - totals_w, 2)
     left_blocks: List[Any] = []
+    qty_label_style, qty_val_style, words_label_style, words_val_style, eoe_style = (
+        _summary_styles()
+    )
     tq_display = format_total_qty_display(items)
     if tq_display:
-        qty_label_style = ParagraphStyle(
-            "invQtyLabel",
-            fontName=font_name(True),
-            fontSize=6.2,
-            textColor=TEXT_MUTED,
-            leading=8,
-            characterSpacing=0.6,
-            spaceAfter=1,
-        )
-        qty_val_style = ParagraphStyle(
-            "invTotalQty",
-            fontName=font_name(True),
-            fontSize=8.5,
-            textColor=INK,
-            leading=10.5,
-            spaceAfter=5,
-        )
         left_blocks.append(Paragraph("TOTAL QUANTITY", qty_label_style))
         left_blocks.append(p_esc(tq_display, qty_val_style))
 
-    words_label_style = ParagraphStyle(
-        "wordsLabel",
-        fontName=font_name(True),
-        fontSize=6.2,
-        textColor=TEXT_MUTED,
-        leading=8,
-        characterSpacing=0.6,
-        spaceAfter=1.5,
-    )
-    words_val_style = ParagraphStyle(
-        "wordsVal",
-        fontName=font_name(False),
-        fontSize=7.5,
-        textColor=INK_MUTED,
-        leading=9.5,
-    )
     left_blocks.append(Paragraph("AMOUNT IN WORDS", words_label_style))
     left_blocks.append(p_esc(indian_amount_in_words(grand_total), words_val_style))
 
@@ -221,13 +242,6 @@ def _build_story(sale: Dict[str, Any], profile: Dict[str, Any], density: dict, s
         "Authorised Signatory",
         right_top=f"For {company_upper}" if company_upper else "",
         right_top_bold=True,
-    )
-    eoe_style = ParagraphStyle(
-        "invEoeNote",
-        fontName=font_name(False),
-        fontSize=6.5,
-        textColor=TEXT_MUTED,
-        leading=8.5,
     )
     eoe_note = Paragraph("E. &amp; O.E.", eoe_style)
 

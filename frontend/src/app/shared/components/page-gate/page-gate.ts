@@ -4,7 +4,6 @@ export type GateMode = 'loading' | 'error' | 'empty';
 
 @Component({
   selector: 'app-page-gate',
-  standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section

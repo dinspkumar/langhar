@@ -23,9 +23,9 @@ _LEVEL_GROUPS: dict[str, set[str]] = {
 }
 
 
-def _parse_entries(lines: list[str]) -> list[LogEntry]:
+def _parse_entries(lines: list[str], start_line_number: int = 1) -> list[LogEntry]:
     entries: list[LogEntry] = []
-    for idx, line in enumerate(lines, start=1):
+    for idx, line in enumerate(lines, start=start_line_number):
         match = _LOG_LINE_RE.match(line)
         if match:
             timestamp, level, logger_name, message = match.groups()
@@ -53,6 +53,44 @@ def _parse_entries(lines: list[str]) -> list[LogEntry]:
     return entries
 
 
+def _count_total_lines(path) -> int:
+    """Line count (splitlines semantics) via a fast C-level newline scan."""
+    total = 0
+    last_byte = b""
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            total += chunk.count(b"\n")
+            last_byte = chunk[-1:]
+    if last_byte and last_byte != b"\n":
+        total += 1
+    return total
+
+
+def _tail_raw_lines(path, wanted_entries: int) -> list[str]:
+    """Return complete lines from the end of the file holding at least
+    ``wanted_entries`` entry starts, growing the tail window until it does.
+
+    Multi-line entries (continuation lines) are safe: the last
+    ``wanted_entries`` entries are fully inside the window once it contains
+    that many entry starts, and any leading orphan continuation parses into
+    a placeholder entry that the caller's slice drops.
+    """
+    size = path.stat().st_size
+    tail_size = min(size, max(64 * 1024, wanted_entries * 512))
+    while True:
+        offset = size - tail_size
+        with path.open("rb") as handle:
+            handle.seek(offset)
+            raw = handle.read(tail_size)
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        if offset > 0 and lines:
+            lines = lines[1:]  # first line is a partial fragment
+        starts = sum(1 for line in lines if _LOG_LINE_RE.match(line))
+        if offset == 0 or starts >= wanted_entries:
+            return lines
+        tail_size = min(size, tail_size * 2)
+
+
 @router.get("", response_model=LogsResponse)
 def get_logs(
     lines: int = Query(200, ge=1, le=2000),
@@ -70,6 +108,23 @@ def get_logs(
         )
 
     size_bytes = path.stat().st_size
+
+    if not level and not (q and q.strip()):
+        # Unfiltered fast path: tail from the end and parse only the lines
+        # that can be returned, instead of regex-parsing the whole file
+        # (up to the 2 MiB rotation cap) to keep the last ``lines`` entries.
+        total_lines = _count_total_lines(path)
+        tail_lines = _tail_raw_lines(path, lines)
+        first_line_number = total_lines - len(tail_lines) + 1
+        entries = _parse_entries(tail_lines, start_line_number=first_line_number)
+        return LogsResponse(
+            path=str(path),
+            exists=True,
+            size_bytes=size_bytes,
+            total_lines=total_lines,
+            entries=entries[-lines:],
+        )
+
     raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     entries = _parse_entries(raw_lines)
 

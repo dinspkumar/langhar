@@ -190,7 +190,7 @@ class FakeTallyClient:
 
 
 def run_once(fake, from_date="2024-01-01", to_date="2024-02-15"):
-    run_id = sync_engine.create_run_record(tally_host="localhost", tally_port=9000)
+    run_id = sync_engine.create_run_record(tally_host="localhost", tally_port=9000).id
     result = sync_engine.run_sync(
         run_id,
         tally_cfg={"host": "localhost", "port": 9000, "company": "", "timeout_seconds": 5},
@@ -441,7 +441,7 @@ def test_sync_additional_masters_and_all_history_from_books_from(client):
             ]
 
     fake = RichTallyClient()
-    run_id = sync_engine.create_run_record(from_date="", to_date="2024-05-31")
+    run_id = sync_engine.create_run_record(from_date="", to_date="2024-05-31").id
     result = sync_engine.run_sync(
         run_id,
         tally_cfg={"host": "localhost", "port": 9000, "company": "Acme Traders"},

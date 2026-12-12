@@ -100,6 +100,74 @@ def _strip_helper_fields(doc: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+_EXPORT_CHUNK_SIZE = 500
+
+
+def _iter_simple_rows(db_session: Session, name: str):
+    rows = db_session.execute(
+        select(TallyDocRecord.id, TallyDocRecord.data)
+        .where(TallyDocRecord.collection == name)
+        .order_by(TallyDocRecord.collection, TallyDocRecord.id)
+        .execution_options(yield_per=_EXPORT_CHUNK_SIZE)
+    )
+    for doc_id, doc_raw in rows:
+        row = _strip_helper_fields(doc_raw or {})
+        row.setdefault("external_id", doc_id)
+        yield row
+
+
+def _voucher_stmt(from_date: str | None, to_date: str | None):
+    # Date limiting happens in SQL on the indexed ``voucher_date`` column
+    # instead of after loading every voucher blob into Python.
+    stmt = (
+        select(TallyDocRecord.id, TallyDocRecord.data)
+        .where(TallyDocRecord.collection == t.VOUCHERS)
+        .order_by(TallyDocRecord.collection, TallyDocRecord.id)
+    )
+    if from_date:
+        stmt = stmt.where(TallyDocRecord.voucher_date >= from_date[:10])
+    if to_date:
+        stmt = stmt.where(TallyDocRecord.voucher_date <= to_date[:10])
+    return stmt.execution_options(yield_per=_EXPORT_CHUNK_SIZE)
+
+
+def _iter_vouchers(db_session: Session, from_date: str | None, to_date: str | None):
+    for doc_id, doc_raw in db_session.execute(_voucher_stmt(from_date, to_date)):
+        doc = doc_raw or {}
+        voucher_row = _strip_helper_fields(
+            {k: v for k, v in doc.items() if k not in ("entries", "inventory_entries")}
+        )
+        voucher_row.setdefault("external_id", doc.get("external_id") or doc_id)
+        yield voucher_row
+
+
+def _iter_voucher_children(
+    db_session: Session, child_key: str, from_date: str | None, to_date: str | None
+):
+    for doc_id, doc_raw in db_session.execute(_voucher_stmt(from_date, to_date)):
+        doc = doc_raw or {}
+        v_ext = doc.get("external_id") or doc_id
+        for child in doc.get(child_key) or []:
+            child_row = _strip_helper_fields(child)
+            child_row.setdefault("voucher_external_id", v_ext)
+            if doc.get("created_at") and "created_at" not in child_row:
+                child_row["created_at"] = doc["created_at"]
+            yield child_row
+
+
+def _iter_table_rows(
+    db_session: Session, name: str, from_date: str | None, to_date: str | None
+):
+    if name in _SIMPLE_COLLECTIONS:
+        yield from _iter_simple_rows(db_session, name)
+    elif name == "vouchers":
+        yield from _iter_vouchers(db_session, from_date, to_date)
+    elif name == "voucher_entries":
+        yield from _iter_voucher_children(db_session, "entries", from_date, to_date)
+    elif name == "voucher_inventory_entries":
+        yield from _iter_voucher_children(db_session, "inventory_entries", from_date, to_date)
+
+
 def build_export(
     db_session: Session,
     *,
@@ -111,64 +179,11 @@ def build_export(
 
     ``from_date``/``to_date`` (ISO ``YYYY-MM-DD``, inclusive) limit vouchers
     (and their entries) by ``voucher_date``; masters are always exported.
+    Note this materializes the whole snapshot; ``write_export`` streams.
     """
-    tables: dict[str, list[dict[str, Any]]] = {name: [] for name in ORDER}
-
-    for name in _SIMPLE_COLLECTIONS:
-        rows: list[dict[str, Any]] = []
-        db_rows = db_session.execute(
-            select(TallyDocRecord.id, TallyDocRecord.data).where(
-                TallyDocRecord.collection == name
-            )
-        ).all()
-        for doc_id, doc_raw in db_rows:
-            doc = doc_raw or {}
-            row = _strip_helper_fields(doc)
-            row.setdefault("external_id", doc_id)
-            rows.append(row)
-        tables[name] = rows
-
-    vouchers_out: list[dict[str, Any]] = []
-    entries_out: list[dict[str, Any]] = []
-    inv_entries_out: list[dict[str, Any]] = []
-
-    voucher_rows = db_session.execute(
-        select(TallyDocRecord.id, TallyDocRecord.data).where(
-            TallyDocRecord.collection == t.VOUCHERS
-        )
-    ).all()
-    for doc_id, doc_raw in voucher_rows:
-        doc = doc_raw or {}
-        v_date = str(doc.get("voucher_date") or "")[:10]
-        if from_date and (not v_date or v_date < from_date[:10]):
-            continue
-        if to_date and (not v_date or v_date > to_date[:10]):
-            continue
-        v_ext = doc.get("external_id") or doc_id
-        voucher_row = _strip_helper_fields(
-            {k: v for k, v in doc.items() if k not in ("entries", "inventory_entries")}
-        )
-        voucher_row.setdefault("external_id", v_ext)
-        vouchers_out.append(voucher_row)
-
-        for entry in doc.get("entries") or []:
-            entry_row = _strip_helper_fields(entry)
-            entry_row.setdefault("voucher_external_id", v_ext)
-            if doc.get("created_at") and "created_at" not in entry_row:
-                entry_row["created_at"] = doc["created_at"]
-            entries_out.append(entry_row)
-
-        for inv in doc.get("inventory_entries") or []:
-            inv_row = _strip_helper_fields(inv)
-            inv_row.setdefault("voucher_external_id", v_ext)
-            if doc.get("created_at") and "created_at" not in inv_row:
-                inv_row["created_at"] = doc["created_at"]
-            inv_entries_out.append(inv_row)
-
-    tables["vouchers"] = vouchers_out
-    tables["voucher_entries"] = entries_out
-    tables["voucher_inventory_entries"] = inv_entries_out
-
+    tables = {
+        name: list(_iter_table_rows(db_session, name, from_date, to_date)) for name in ORDER
+    }
     return {
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
@@ -197,6 +212,10 @@ def validate_export(data: Any) -> None:
         )
 
 
+def _dump_compact(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
 def write_export(
     db_session: Session,
     path: str | Path,
@@ -204,16 +223,35 @@ def write_export(
     project_id: str | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
-) -> dict:
-    """Build the export and write it as compact JSON to ``path``."""
-    data = build_export(
-        db_session, project_id=project_id, from_date=from_date, to_date=to_date
-    )
+) -> None:
+    """Stream the export to ``path`` as compact JSON, one row at a time.
+
+    Peak memory stays bounded by a single row (plus the yield-per fetch
+    chunk) instead of the whole snapshot dict.
+    """
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open("w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, separators=(",", ":"))
-    return data
+        handle.write('{"format":' + _dump_compact(FORMAT))
+        handle.write(',"format_version":' + _dump_compact(FORMAT_VERSION))
+        handle.write(
+            ',"exported_at":'
+            + _dump_compact(datetime.now(timezone.utc).isoformat())
+        )
+        handle.write(',"target_project":' + _dump_compact(project_id))
+        handle.write(',"tables":{')
+        for index, name in enumerate(ORDER):
+            if index:
+                handle.write(",")
+            handle.write(_dump_compact(name) + ":[")
+            first = True
+            for row in _iter_table_rows(db_session, name, from_date, to_date):
+                if not first:
+                    handle.write(",")
+                first = False
+                handle.write(_dump_compact(row))
+            handle.write("]")
+        handle.write("}}")
 
 
 def read_export(path: str | Path) -> dict:

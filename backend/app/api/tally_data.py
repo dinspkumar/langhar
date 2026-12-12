@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
+import re
+import threading
+import time
 from collections import OrderedDict
 from typing import Any, Optional
 
-import threading
-import time
-
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import asc, case, desc, func, or_, select
+from sqlalchemy import asc, case, desc, func, or_, select, text
 
 from app.core.config import db_path
 from app.core.meta_db import session_scope
 from app.models import target as t
 from app.models.meta import SyncRunRecord, TallyDocRecord
 from app.services import sync_engine
+from app.tally.parser import classify_tax_bucket
 
 router = APIRouter(prefix="/api/tally", tags=["tally-data"])
 
@@ -36,9 +37,7 @@ def clear_response_cache() -> None:
         _CACHE.clear()
 
 
-def _cached(name: str, params: tuple, build) -> Any:
-    version = sync_engine.data_version()
-    key = (str(db_path()), name, params)
+def _cache_get(key: tuple, version: int) -> tuple[Any, bool]:
     now = time.monotonic()
     with _CACHE_LOCK:
         if _CACHE_STATE["version"] != version:
@@ -48,15 +47,29 @@ def _cached(name: str, params: tuple, build) -> Any:
         if hit is not None:
             if now - hit[0] < _CACHE_TTL_SECONDS:
                 _CACHE.move_to_end(key)
-                return hit[1]
+                return hit[1], True
             del _CACHE[key]
-    value = build()
+    return None, False
+
+
+def _cache_put(key: tuple, version: int, value: Any) -> None:
+    now = time.monotonic()
     with _CACHE_LOCK:
         if _CACHE_STATE["version"] == version:
             _CACHE[key] = (now, value)
             _CACHE.move_to_end(key)
             while len(_CACHE) > _CACHE_MAX_ENTRIES:
                 _CACHE.popitem(last=False)
+
+
+def _cached(name: str, params: tuple, build) -> Any:
+    version = sync_engine.data_version()
+    key = (str(db_path()), name, params)
+    value, hit = _cache_get(key, version)
+    if hit:
+        return value
+    value = build()
+    _cache_put(key, version, value)
     return value
 
 
@@ -88,19 +101,13 @@ def _extract_taxes(entries: list[dict[str, Any]]) -> dict[str, float]:
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        name_lower = str(entry.get("ledger_name") or "").lower()
         raw_amount = _money_float(entry, "amount")
         abs_amount = abs(raw_amount)
-        if "cgst" in name_lower:
-            taxes["cgst"] += abs_amount
-        elif "sgst" in name_lower or "utgst" in name_lower:
-            taxes["sgst"] += abs_amount
-        elif "igst" in name_lower:
-            taxes["igst"] += abs_amount
-        elif "round" in name_lower and "off" in name_lower:
-            taxes["round_off"] += raw_amount
-        elif any(k in name_lower for k in ("freight", "shipping", "delivery", "packing", "tcs")):
-            taxes["other_charges"] += abs_amount
+        bucket = classify_tax_bucket(str(entry.get("ledger_name") or ""))
+        if bucket == "round_off":
+            taxes[bucket] += raw_amount
+        elif bucket is not None:
+            taxes[bucket] += abs_amount
     return {k: round(v, 2) for k, v in taxes.items()}
 
 
@@ -204,27 +211,37 @@ def _load_docs(
 
 @router.get("/overview")
 def get_overview() -> dict[str, Any]:
-    base = _cached("overview", (), _build_overview)
-    return {**base, "last_run": _last_run()}
+    # ``last_run`` is deliberately kept outside the cache so the UI always
+    # sees the freshest run; only the overview payload is cached. On a cache
+    # miss one session serves both builds.
+    version = sync_engine.data_version()
+    key = (str(db_path()), "overview", ())
+    base, hit = _cache_get(key, version)
+    if hit:
+        return {**base, "last_run": _last_run()}
+    with session_scope() as session:
+        base = _build_overview(session)
+        last_run = _last_run(session)
+    _cache_put(key, version, base)
+    return {**base, "last_run": last_run}
 
 
-def _build_overview() -> dict[str, Any]:
+def _build_overview(session: Any) -> dict[str, Any]:
     try:
-        with session_scope() as session:
-            raw_counts = dict(
-                session.execute(
-                    select(TallyDocRecord.collection, func.count())
-                    .group_by(TallyDocRecord.collection)
-                ).all()
-            )
-            counts = {
-                name: int(raw_counts.get(name, 0)) for name in t.TARGET_COLLECTIONS
-            }
-            companies = [
-                _company_out(doc_id, doc)
-                for doc_id, doc in _load_docs(session, t.COMPANIES)
-            ]
-            companies.sort(key=lambda c: c["name"].casefold())
+        raw_counts = dict(
+            session.execute(
+                select(TallyDocRecord.collection, func.count())
+                .group_by(TallyDocRecord.collection)
+            ).all()
+        )
+        counts = {
+            name: int(raw_counts.get(name, 0)) for name in t.TARGET_COLLECTIONS
+        }
+        companies = [
+            _company_out(doc_id, doc)
+            for doc_id, doc in _load_docs(session, t.COMPANIES)
+        ]
+        companies.sort(key=lambda c: c["name"].casefold())
     except HTTPException:
         raise
     except Exception as err:  # noqa: BLE001
@@ -235,24 +252,29 @@ def _build_overview() -> dict[str, Any]:
     return {"counts": counts, "companies": companies}
 
 
-def _last_run() -> dict[str, Any] | None:
-    last_run = None
+def _query_last_run(session: Any) -> dict[str, Any] | None:
+    row = session.query(SyncRunRecord).order_by(desc(SyncRunRecord.id)).first()
+    if row is None:
+        return None
+    return {
+        "id": row.id,
+        "status": row.status,
+        "company_name": row.company_name or "",
+        "from_date": row.from_date or "",
+        "to_date": row.to_date or "",
+        "started_at": row.started_at.isoformat() if row.started_at else None,
+        "finished_at": row.finished_at.isoformat() if row.finished_at else None,
+    }
+
+
+def _last_run(session: Any = None) -> dict[str, Any] | None:
     try:
-        with session_scope() as session:
-            row = session.query(SyncRunRecord).order_by(desc(SyncRunRecord.id)).first()
-            if row is not None:
-                last_run = {
-                    "id": row.id,
-                    "status": row.status,
-                    "company_name": row.company_name or "",
-                    "from_date": row.from_date or "",
-                    "to_date": row.to_date or "",
-                    "started_at": row.started_at.isoformat() if row.started_at else None,
-                    "finished_at": row.finished_at.isoformat() if row.finished_at else None,
-                }
+        if session is not None:
+            return _query_last_run(session)
+        with session_scope() as own_session:
+            return _query_last_run(own_session)
     except Exception:  # noqa: BLE001
-        last_run = None
-    return last_run
+        return None
 
 
 @router.get("/vouchers")
@@ -295,6 +317,40 @@ def list_vouchers(
     )
 
 
+def _search_filter(session: Any, search_query: str) -> Any:
+    """Substring filter across the voucher search columns.
+
+    Uses the FTS5 trigram index (``tally_docs_fts``, maintained by the sync
+    engine) when available: the trigram tokenizer gives the same substring
+    semantics as ``LIKE '%…%'`` without a full scan. Trigrams need a run of
+    at least 3 alphanumeric characters, and the table is absent on databases
+    that never went through ``init_meta_db`` — both cases fall back to the
+    LIKE filter. The query is phrased (quoted) so it stays a per-column
+    substring phrase, matching the old OR-of-LIKEs semantics.
+    """
+    pattern = f"%{search_query}%"
+    like_filter = or_(
+        TallyDocRecord.voucher_number.ilike(pattern),
+        TallyDocRecord.voucher_type.ilike(pattern),
+        TallyDocRecord.party_name.ilike(pattern),
+        TallyDocRecord.party_ledger_name.ilike(pattern),
+        TallyDocRecord.vehicle_number.ilike(pattern),
+        TallyDocRecord.external_id.ilike(pattern),
+    )
+    runs = re.findall(r"[^\W_]+", search_query, flags=re.UNICODE)
+    if not any(len(run) >= 3 for run in runs):
+        return like_filter
+    if not sync_engine.fts_table_exists(session):
+        return like_filter
+    phrase = '"' + search_query.replace('"', '""') + '"'
+    return text(
+        "EXISTS (SELECT 1 FROM tally_docs_fts "
+        "WHERE tally_docs_fts MATCH :fts_q "
+        "AND tally_docs_fts.collection = tally_docs.collection "
+        "AND tally_docs_fts.doc_id = tally_docs.id)"
+    ).bindparams(fts_q=phrase)
+
+
 def _build_vouchers(
     *,
     from_date: Optional[str],
@@ -317,18 +373,9 @@ def _build_vouchers(
         filtered_filters.append(
             func.lower(func.coalesce(TallyDocRecord.voucher_type, "")).in_(voucher_types_filter)
         )
-    if search_query:
-        pattern = f"%{search_query}%"
-        filtered_filters.append(
-            or_(
-                TallyDocRecord.voucher_number.ilike(pattern),
-                TallyDocRecord.voucher_type.ilike(pattern),
-                TallyDocRecord.party_name.ilike(pattern),
-                TallyDocRecord.party_ledger_name.ilike(pattern),
-                TallyDocRecord.vehicle_number.ilike(pattern),
-                TallyDocRecord.external_id.ilike(pattern),
-            )
-        )
+    # The search clause is added inside the session below: choosing between
+    # the FTS5 index and the LIKE fallback needs to know whether
+    # ``tally_docs_fts`` exists in this database.
 
     direction = asc if sort_order == "asc" else desc
     vnum_expr = func.coalesce(TallyDocRecord.voucher_number, "")
@@ -348,11 +395,8 @@ def _build_vouchers(
         ]
 
     with session_scope() as session:
-        total_synced = int(
-            session.execute(
-                select(func.count()).where(TallyDocRecord.collection == t.VOUCHERS)
-            ).scalar_one()
-        )
+        if search_query:
+            filtered_filters.append(_search_filter(session, search_query))
         raw_types = session.execute(
             select(TallyDocRecord.voucher_type)
             .where(*window_filters, TallyDocRecord.voucher_type.is_not(None))
@@ -362,6 +406,12 @@ def _build_vouchers(
 
         agg_row = session.execute(
             select(
+                # ``total_synced`` (all vouchers, unfiltered) rides along as a
+                # scalar subquery instead of a separate COUNT round trip.
+                select(func.count())
+                .where(TallyDocRecord.collection == t.VOUCHERS)
+                .scalar_subquery()
+                .label("total_synced"),
                 func.count().label("total"),
                 func.coalesce(func.sum(TallyDocRecord.total_paise), 0).label("total_paise"),
                 func.count(
@@ -382,6 +432,7 @@ def _build_vouchers(
             ).where(*filtered_filters)
         ).one()
 
+        total_synced = int(agg_row.total_synced or 0)
         total = int(agg_row.total or 0)
         total_paise = int(agg_row.total_paise or 0)
         distinct_parties = int(agg_row.distinct_parties or 0) if total > 0 else 0

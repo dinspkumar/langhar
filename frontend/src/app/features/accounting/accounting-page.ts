@@ -35,7 +35,6 @@ const TABS: readonly AccountingTab[] = ['trial-balance', 'ledgers', 'stock-items
 
 @Component({
   selector: 'app-accounting-page',
-  standalone: true,
   imports: [RouterLink, PageGate, TrialBalanceTab, LedgersTab, StockItemsTab, MastersTab],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './accounting-page.css',
@@ -48,7 +47,6 @@ export class AccountingPage {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly loading = signal(true);
-  readonly tabLoading = signal<AccountingTab | null>(null);
   readonly loadError = signal<string | null>(null);
   readonly activeTab = signal<AccountingTab>('trial-balance');
   readonly tbLoaded = signal(false);
@@ -127,16 +125,13 @@ export class AccountingPage {
 
   private ensureTabLoaded(tab: AccountingTab): void {
     if (this.loadedTabs.has(tab) || this.loading()) return;
-    this.tabLoading.set(tab);
     this.fetchTab$(tab)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
           this.loadedTabs.add(tab);
-          if (this.tabLoading() === tab) this.tabLoading.set(null);
         },
         error: (err: HttpErrorResponse) => {
-          if (this.tabLoading() === tab) this.tabLoading.set(null);
           this.loadError.set(
             extractApiErrorMessage(err, 'Could not load synced Tally data from SQLite.'),
           );

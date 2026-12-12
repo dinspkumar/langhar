@@ -233,15 +233,6 @@
             </button>
             <button
               class="filter-pill"
-              [class.active]="filterDatePreset() === 'yesterday'"
-              [attr.aria-pressed]="filterDatePreset() === 'yesterday'"
-              type="button"
-              (click)="setDateFilterPreset('yesterday')"
-            >
-              Yesterday
-            </button>
-            <button
-              class="filter-pill"
               [class.active]="filterDatePreset() === 'week'"
               [attr.aria-pressed]="filterDatePreset() === 'week'"
               type="button"
@@ -525,20 +516,24 @@
       />
     </section>
 
-    <app-voucher-detail-drawer
-      [voucher]="selectedVoucher()"
-      [isGeneratingPdf]="isGeneratingPdf()"
-      [activePdfAction]="drawerPdfAction()"
-      (closed)="closeVoucherDetail()"
-      (downloadInvoice)="downloadVoucherPdf($event)"
-      (downloadDeliveryNote)="downloadVoucherDeliveryNote($event)"
-    />
+    @defer (when selectedVoucher() !== null) {
+      <app-voucher-detail-drawer
+        [voucher]="selectedVoucher()"
+        [isGeneratingPdf]="isGeneratingPdf()"
+        [activePdfAction]="drawerPdfAction()"
+        (closed)="closeVoucherDetail()"
+        (downloadInvoice)="downloadVoucherPdf($event)"
+        (downloadDeliveryNote)="downloadVoucherDeliveryNote($event)"
+      />
+    }
 
-    <app-pdf-preview-modal
-      [previewUrl]="pdfPreviewUrl()"
-      [title]="pdfPreviewTitle()"
-      (closed)="closePdfPreview()"
-      (download)="downloadPdfPreview()"
-    />
+    @defer (when pdfPreviewUrl() !== null) {
+      <app-pdf-preview-modal
+        [previewUrl]="pdfPreviewUrl()"
+        [title]="pdfPreviewTitle()"
+        (closed)="closePdfPreview()"
+        (download)="downloadPdfPreview()"
+      />
+    }
   </section>
 }

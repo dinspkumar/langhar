@@ -324,7 +324,7 @@ input[type='checkbox'] {
 
 .status-cancelled {
   background: #f0ece3;
-  color: var(--ink-muted);
+  color: var(--muted);
 }
 
 .button-danger {

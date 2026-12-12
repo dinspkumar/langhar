@@ -3,11 +3,10 @@ import { ChangeDetectionStrategy, Component, computed, input, output, signal } f
 import { FormsModule } from '@angular/forms';
 import { TrialBalanceLine, TrialBalancePeriod } from '../../core/models/tally-data.model';
 import { formatSignedBalance } from '../../core/utils/voucher-utils';
-import { TablePagination } from '../../shared/components/table-pagination/table-pagination';
+import { TablePagination, paginateSlice } from '../../shared/components/table-pagination/table-pagination';
 
 @Component({
   selector: 'app-trial-balance-tab',
-  standalone: true,
   imports: [DecimalPipe, FormsModule, TablePagination],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -95,17 +94,6 @@ import { TablePagination } from '../../shared/components/table-pagination/table-
     </section>
   `,
   styles: `
-    .tab-panel-controls {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .tab-panel-controls input {
-      min-width: 220px;
-    }
-
     .inline-select {
       display: inline-flex;
       align-items: center;
@@ -162,17 +150,9 @@ export class TrialBalanceTab {
     );
   });
 
-  readonly totalPages = computed(() =>
-    Math.max(1, Math.ceil(this.filteredLines().length / this.pageSize())),
+  readonly pagedLines = computed(() =>
+    paginateSlice(this.filteredLines(), this.page(), this.pageSize()),
   );
-
-  readonly safePage = computed(() => Math.min(Math.max(1, this.page()), this.totalPages()));
-
-  readonly pagedLines = computed(() => {
-    const sz = this.pageSize();
-    const start = (this.safePage() - 1) * sz;
-    return this.filteredLines().slice(start, start + sz);
-  });
 
   protected readonly formatSignedBalance = formatSignedBalance;
 }

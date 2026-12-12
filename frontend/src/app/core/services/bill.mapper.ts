@@ -1,5 +1,5 @@
 import type { SaleItem, SaleRecord } from '../models/bill.model';
-import type { BatchItem, InventoryItem, VoucherItem } from '../models/tally-data.model';
+import type { InventoryItem, VoucherItem } from '../models/tally-data.model';
 import {
   getPartyDisplayName,
   getVoucherTotal,
@@ -9,7 +9,6 @@ import {
 export const parseCleanQuantity = (
   rawVal?: number | string,
   billedQtyStr?: string,
-  batches?: BatchItem[],
   amount?: number,
   rate?: number,
 ): { quantity: number; unit?: string } => {
@@ -60,11 +59,6 @@ export const parseCleanQuantity = (
 
   if (typeof rawVal === 'number' && !Number.isNaN(rawVal) && Math.abs(rawVal) > 0) {
     return { quantity: Math.abs(rawVal) };
-  }
-
-  if (batches && batches.length > 0) {
-    // Firestore batch items only carry batch_name/godown_name; keep safe fallback.
-    void batches;
   }
 
   if (amount && rate && Math.abs(rate) > 0) {
@@ -136,7 +130,6 @@ export const mapVoucherToSaleRecord = (v: VoucherItem): SaleRecord => {
     const qtyInfo = parseCleanQuantity(
       item.quantity,
       item.billed_qty,
-      item.batches,
       amount,
       typeof item.rate === 'number' ? item.rate : undefined,
     );

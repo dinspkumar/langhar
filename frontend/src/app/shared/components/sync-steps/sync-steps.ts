@@ -4,7 +4,6 @@ import { statusLabel, stepIcon, stepLabel } from '../../../core/utils/sync-forma
 
 @Component({
   selector: 'app-sync-steps',
-  standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <ol class="sync-steps">

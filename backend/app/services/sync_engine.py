@@ -32,7 +32,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
@@ -73,16 +73,18 @@ _ACTIVE_RUNS: set[int] = set()
 
 
 _DATA_VERSION = 0
+_DATA_VERSION_LOCK = threading.Lock()
 
 
 def data_version() -> int:
     """Monotonic counter bumped whenever target documents change (cache key)."""
-    return _DATA_VERSION
+    with _DATA_VERSION_LOCK:
+        return _DATA_VERSION
 
 
 def bump_data_version() -> None:
     global _DATA_VERSION
-    with _CANCEL_LOCK:
+    with _DATA_VERSION_LOCK:
         _DATA_VERSION += 1
 
 
@@ -196,12 +198,18 @@ def _friendly_error(err: Exception) -> str:
 
 
 def _store_raw_payload() -> bool:
-    """Set ``LANGHAR_STORE_RAW_PAYLOAD=0`` to skip storing raw Tally payloads
-    (smaller documents; the portable export then carries no raw data)."""
-    return os.environ.get("LANGHAR_STORE_RAW_PAYLOAD", "1").strip().lower() not in (
-        "0",
-        "false",
-        "no",
+    """Whether to store raw Tally payloads inside synced documents.
+
+    Off by default: raw payloads duplicate the parsed fields (a voucher's
+    top-level raw copy contains the same ledger/inventory elements that each
+    entry also stores), inflating ``langhar.db``, the portable export, and
+    ``_content_hash`` CPU on every sync. Set ``LANGHAR_STORE_RAW_PAYLOAD=1``
+    to opt in (e.g. when debugging a Tally parse discrepancy).
+    """
+    return os.environ.get("LANGHAR_STORE_RAW_PAYLOAD", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
     )
 
 
@@ -238,7 +246,8 @@ def create_run_record(
     from_date: str = "",
     to_date: str = "",
     company_name: str = "",
-) -> int:
+) -> SyncRunRecord:
+    """Insert a new ``running`` SyncRunRecord, commit it, and return it detached."""
     with session_factory() as session:
         row = SyncRunRecord(
             status="running",
@@ -253,7 +262,9 @@ def create_run_record(
         )
         session.add(row)
         session.flush()
-        return int(row.id)
+        session.refresh(row)
+        session.expunge(row)
+        return row
 
 
 class _RunRecorder:
@@ -351,10 +362,27 @@ _HASH_FIELD = "_content_hash"
 _NAME_MAPS: dict[tuple[int, str], dict[str, str]] = {}
 
 
+_HASH_EXCLUDED_KEYS = frozenset({"created_at", "updated_at", _HASH_FIELD, "raw_payload"})
+
+
+def _stable_for_hash(value: Any) -> Any:
+    """Copy ``value`` without ``raw_payload`` keys at any depth.
+
+    Raw payloads are debug-only duplicates of the parsed fields; excluding
+    them keeps hash CPU proportional to the parsed document and means
+    toggling ``LANGHAR_STORE_RAW_PAYLOAD`` does not dirty every row.
+    """
+    if isinstance(value, dict):
+        return {
+            k: _stable_for_hash(v) for k, v in value.items() if k not in _HASH_EXCLUDED_KEYS
+        }
+    if isinstance(value, list):
+        return [_stable_for_hash(item) for item in value]
+    return value
+
+
 def _content_hash(doc: dict[str, Any]) -> str:
-    stable = {
-        k: v for k, v in doc.items() if k not in ("created_at", "updated_at", _HASH_FIELD)
-    }
+    stable = _stable_for_hash(doc)
     payload = json.dumps(stable, sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
@@ -413,6 +441,59 @@ def _voucher_summary_columns(
         "total_paise": int(paise),
         "item_count": item_count,
     }
+
+
+FTS_TABLE = "tally_docs_fts"
+_FTS_COLUMNS = (
+    "voucher_number",
+    "voucher_type",
+    "party_name",
+    "party_ledger_name",
+    "vehicle_number",
+    "external_id",
+)
+
+
+def fts_table_exists(db_session: Session) -> bool:
+    """Whether the voucher-search FTS5 table exists in this database.
+
+    Created by ``init_meta_db``; absent on databases built by bare
+    ``create_all`` (some tests), where search falls back to LIKE.
+    """
+    return (
+        db_session.execute(
+            text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = :name"),
+            {"name": FTS_TABLE},
+        ).first()
+        is not None
+    )
+
+
+def _sync_voucher_fts(db_session: Session, rows: list[dict[str, Any]]) -> None:
+    """Refresh FTS rows for upserted vouchers (no-op if the table is absent)."""
+    voucher_rows = [r for r in rows if r.get("collection") == t.VOUCHERS]
+    if not voucher_rows or not fts_table_exists(db_session):
+        return
+    keys = [{"collection": r["collection"], "doc_id": r["id"]} for r in voucher_rows]
+    db_session.execute(
+        text(f"DELETE FROM {FTS_TABLE} WHERE collection = :collection AND doc_id = :doc_id"),
+        keys,
+    )
+    params = [
+        {
+            "collection": r["collection"],
+            "doc_id": r["id"],
+            **{col: (r.get(col) or "") for col in _FTS_COLUMNS},
+        }
+        for r in voucher_rows
+    ]
+    db_session.execute(
+        text(
+            f"INSERT INTO {FTS_TABLE} (collection, doc_id, {', '.join(_FTS_COLUMNS)}) "
+            f"VALUES (:collection, :doc_id, {', '.join(':' + c for c in _FTS_COLUMNS)})"
+        ),
+        params,
+    )
 
 
 def upsert_docs_batch(
@@ -513,6 +594,7 @@ def upsert_docs_batch(
                 },
             )
             db_session.execute(stmt)
+            _sync_voucher_fts(db_session, rows_to_upsert)
             for key, doc in pending_written:
                 written[key] = doc
 
@@ -540,6 +622,8 @@ def clear_target_data(db_session: Session) -> dict[str, int]:
     )
     counts = {name: int(raw_counts.get(name, 0)) for name in t.TARGET_COLLECTIONS}
     db_session.execute(delete(TallyDocRecord))
+    if fts_table_exists(db_session):
+        db_session.execute(text(f"DELETE FROM {FTS_TABLE}"))
     db_session.flush()
     for key in [k for k in _NAME_MAPS if k[0] == id(db_session)]:
         del _NAME_MAPS[key]
@@ -1206,18 +1290,23 @@ def _derive_trial_balance(ctx: _SyncContext, db_session: Session) -> int:
                 TallyDocRecord.period_from == start_iso,
                 TallyDocRecord.period_to == end_iso,
             )
-        ).all()
+        )
     )
 
     # Accumulate voucher movements inside the sync window using integer paise.
+    # Streamed (yield_per) so a long period does not materialize every
+    # voucher JSON blob at once; the accumulation dict stays bounded by the
+    # number of distinct ledgers. Fully consumed before any writes below.
     movements: dict[str, dict[str, Any]] = {}
     voucher_docs = db_session.scalars(
-        select(TallyDocRecord.data).where(
+        select(TallyDocRecord.data)
+        .where(
             TallyDocRecord.collection == t.VOUCHERS,
             TallyDocRecord.voucher_date >= start_iso,
             TallyDocRecord.voucher_date <= end_iso,
         )
-    ).all()
+        .execution_options(yield_per=500)
+    )
     for voucher_doc in voucher_docs:
         for entry in (voucher_doc or {}).get("entries") or []:
             ledger_name = str(entry.get("ledger_name") or "")
@@ -1242,10 +1331,10 @@ def _derive_trial_balance(ctx: _SyncContext, db_session: Session) -> int:
     seen: set[str] = set()
 
     ledger_rows = db_session.execute(
-        select(TallyDocRecord.id, TallyDocRecord.data).where(
-            TallyDocRecord.collection == t.LEDGERS
-        )
-    ).all()
+        select(TallyDocRecord.id, TallyDocRecord.data)
+        .where(TallyDocRecord.collection == t.LEDGERS)
+        .execution_options(yield_per=500)
+    )
     for doc_id_row, ledger_raw in ledger_rows:
         ledger = ledger_raw or {}
         name = str(ledger.get("name") or "")

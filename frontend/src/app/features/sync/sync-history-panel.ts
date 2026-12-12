@@ -20,7 +20,6 @@ import { SyncSteps } from '../../shared/components/sync-steps/sync-steps';
 
 @Component({
   selector: 'app-sync-history-panel',
-  standalone: true,
   imports: [PageGate, SyncSteps],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `

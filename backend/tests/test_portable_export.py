@@ -328,6 +328,15 @@ def test_api_import_invalid_json_returns_422(client):
     assert wrong_format.status_code == 422
 
 
+def test_api_import_oversized_file_returns_413(client, monkeypatch):
+    monkeypatch.setenv("LANGHAR_MAX_IMPORT_BYTES", "16")
+    resp = client.post(
+        "/api/export/import",
+        files={"file": ("big.json", b"x" * 64, "application/json")},
+    )
+    assert resp.status_code == 413
+
+
 def test_import_export_multi_chunk_batching(client):
     """Chunked import handles >500 vouchers + entries and stays idempotent."""
     portable = _portable()

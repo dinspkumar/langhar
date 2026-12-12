@@ -1,6 +1,6 @@
 import type { VoucherItem } from '../models/tally-data.model';
 
-export type DatePreset = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'fy' | 'custom';
+export type DatePreset = 'all' | 'today' | 'week' | 'month' | 'fy' | 'custom';
 
 export interface NormalizeDateOptions {
   fallback?: string;
@@ -83,12 +83,6 @@ export function computeDateRange(
   if (preset === 'all') return { from: '', to: '' };
   if (preset === 'today') {
     const value = toLocalISODate(today);
-    return { from: value, to: value };
-  }
-  if (preset === 'yesterday') {
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-    const value = toLocalISODate(yesterday);
     return { from: value, to: value };
   }
   if (preset === 'week') {

@@ -2,8 +2,10 @@ import { DecimalPipe } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   effect,
+  inject,
   input,
   output,
   viewChild,
@@ -17,7 +19,6 @@ export type DrawerPdfAction = 'download-invoice' | 'download-delivery-note';
 
 @Component({
   selector: 'app-voucher-detail-drawer',
-  standalone: true,
   imports: [DecimalPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './voucher-detail-drawer.css',
@@ -33,9 +34,14 @@ export class VoucherDetailDrawer {
   readonly downloadDeliveryNote = output<VoucherItem>();
 
   private readonly dialogRef = viewChild<ElementRef<HTMLDialogElement>>('drawerDialog');
+  private readonly destroyRef = inject(DestroyRef);
   private cleanupLightDismiss: (() => void) | null = null;
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.cleanupLightDismiss?.();
+      this.cleanupLightDismiss = null;
+    });
     effect(() => {
       const current = this.voucher();
       const dialog = this.dialogRef()?.nativeElement;

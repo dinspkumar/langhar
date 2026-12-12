@@ -1,8 +1,10 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   effect,
+  inject,
   input,
   output,
   viewChild,
@@ -12,7 +14,6 @@ import { attachLightDismissFallback } from '../../core/utils/dialog-utils';
 
 @Component({
   selector: 'app-pdf-preview-modal',
-  standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <dialog
@@ -136,9 +137,14 @@ export class PdfPreviewModal {
 
   private readonly dialogRef = viewChild<ElementRef<HTMLDialogElement>>('previewDialog');
   private readonly pdfFrame = viewChild<ElementRef<HTMLIFrameElement>>('pdfFrame');
+  private readonly destroyRef = inject(DestroyRef);
   private cleanupLightDismiss: (() => void) | null = null;
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.cleanupLightDismiss?.();
+      this.cleanupLightDismiss = null;
+    });
     effect(() => {
       const url = this.previewUrl();
       const dialog = this.dialogRef()?.nativeElement;

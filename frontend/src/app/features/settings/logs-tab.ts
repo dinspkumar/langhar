@@ -11,14 +11,13 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subscription } from 'rxjs';
 import { LogEntry, LogsResponse, LogsService } from '../../core/services/logs.service';
 import { extractApiErrorMessage } from '../../core/utils/api-error';
+import { downloadBlob } from '../../core/utils/download-utils';
 
 type LevelFilter = '' | 'WARNING' | 'ERROR';
 
 @Component({
   selector: 'app-logs-tab',
-  standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  styleUrl: '../../styles/settings.css',
   template: `
     <div class="settings-stack">
       <section class="panel settings-panel" aria-labelledby="logs-panel-title">
@@ -385,12 +384,7 @@ export class LogsTab {
         next: (response) => {
           const blob = response.body;
           if (blob) {
-            const url = URL.createObjectURL(blob);
-            const anchor = document.createElement('a');
-            anchor.href = url;
-            anchor.download = 'langhar.log';
-            anchor.click();
-            URL.revokeObjectURL(url);
+            downloadBlob(blob, 'langhar.log');
           }
           this.downloading.set(false);
         },

@@ -20,7 +20,6 @@ const TABS: readonly SettingsTab[] = ['connections', 'invoice', 'logs'];
 
 @Component({
   selector: 'app-settings-page',
-  standalone: true,
   imports: [ConnectionsTab, InvoiceProfileTab, LogsTab],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -81,9 +80,13 @@ const TABS: readonly SettingsTab[] = ['connections', 'invoice', 'logs'];
         @if (activeTab() === 'connections') {
           <app-connections-tab />
         } @else if (activeTab() === 'invoice') {
-          <app-invoice-profile-tab />
+          @defer (when activeTab() === 'invoice') {
+            <app-invoice-profile-tab />
+          }
         } @else {
-          <app-logs-tab />
+          @defer (when activeTab() === 'logs') {
+            <app-logs-tab />
+          }
         }
       </div>
     </section>

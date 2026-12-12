@@ -1,6 +1,5 @@
 """Portable export/import API: download the SQLite Tally store as JSON and import it back."""
 
-import inspect
 import json
 import os
 import tempfile
@@ -22,6 +21,19 @@ from app.services.portable_export import (
 )
 
 router = APIRouter(prefix="/api/export", tags=["export"])
+
+_DEFAULT_MAX_IMPORT_BYTES = 256 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+def _max_import_bytes() -> int:
+    """Upload size cap; overridable via ``LANGHAR_MAX_IMPORT_BYTES``."""
+    raw = os.environ.get("LANGHAR_MAX_IMPORT_BYTES", "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return _DEFAULT_MAX_IMPORT_BYTES
+    return value if value > 0 else _DEFAULT_MAX_IMPORT_BYTES
 
 
 def _remove_temp_file(path: str | Path) -> None:
@@ -61,19 +73,32 @@ def download_export(
 
 @router.post("/import")
 async def import_export_file(file: UploadFile = File(...)) -> dict:
-    body = file.read()
-    if inspect.isawaitable(body):
-        body = await body
+    # Spool the upload to disk in chunks instead of holding bytes + decoded
+    # text + parsed objects simultaneously; oversized uploads are rejected
+    # before anything is parsed.
+    max_bytes = _max_import_bytes()
+    fd, tmp_name = tempfile.mkstemp(prefix="langhar-import-", suffix=".json")
+    tmp_path = Path(tmp_name)
+    total = 0
+    try:
+        with os.fdopen(fd, "wb") as spool:
+            while chunk := await file.read(_UPLOAD_CHUNK_BYTES):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Export file exceeds the {max_bytes}-byte import limit.",
+                    )
+                spool.write(chunk)
+    except BaseException:
+        _remove_temp_file(tmp_path)
+        raise
 
     def _parse_and_import() -> dict:
         try:
-            text = (
-                body.decode("utf-8")
-                if isinstance(body, (bytes, bytearray))
-                else body
-            )
-            data = json.loads(text)
-        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, AttributeError) as err:
+            with tmp_path.open("r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (UnicodeDecodeError, json.JSONDecodeError, OSError) as err:
             raise HTTPException(
                 status_code=422, detail=f"Invalid export file: {err}"
             ) from err
@@ -90,4 +115,7 @@ async def import_export_file(file: UploadFile = File(...)) -> dict:
             sync_engine.bump_data_version()  # invalidate cached read responses
         return {"format_version": FORMAT_VERSION, "imported": imported}
 
-    return await run_in_threadpool(_parse_and_import)
+    try:
+        return await run_in_threadpool(_parse_and_import)
+    finally:
+        _remove_temp_file(tmp_path)

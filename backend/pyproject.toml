@@ -9,7 +9,11 @@ description = "Langhar backend: sync Tally Prime data into SQLite"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi",
-    "uvicorn[standard]",
+    # Plain uvicorn: the launcher serves local HTTP only (no reload, no
+    # WebSockets, no .env file), so [standard]'s uvloop/httptools/websockets/
+    # watchfiles/python-dotenv/pyyaml are dev-only (see below) and must not
+    # bloat the packaged Windows build.
+    "uvicorn",
     "sqlalchemy>=2.0",
     "python-multipart",
     "reportlab>=5.1",
@@ -19,6 +23,8 @@ dependencies = [
 dev = [
     "pytest",
     "httpx",
+    # uvicorn --reload (start.sh / README) uses watchfiles from [standard].
+    "uvicorn[standard]",
 ]
 packaging = [
     "pyinstaller>=6.0",

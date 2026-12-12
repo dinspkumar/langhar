@@ -2,11 +2,10 @@ import { DecimalPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TallyStockItem } from '../../core/models/tally-data.model';
-import { TablePagination } from '../../shared/components/table-pagination/table-pagination';
+import { TablePagination, paginateSlice } from '../../shared/components/table-pagination/table-pagination';
 
 @Component({
   selector: 'app-stock-items-tab',
-  standalone: true,
   imports: [DecimalPipe, FormsModule, TablePagination],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -78,18 +77,6 @@ import { TablePagination } from '../../shared/components/table-pagination/table-
       />
     </section>
   `,
-  styles: `
-    .tab-panel-controls {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .tab-panel-controls input {
-      min-width: 220px;
-    }
-  `,
 })
 export class StockItemsTab {
   readonly stockItems = input.required<TallyStockItem[]>();
@@ -115,15 +102,7 @@ export class StockItemsTab {
     });
   });
 
-  readonly totalPages = computed(() =>
-    Math.max(1, Math.ceil(this.filteredStockItems().length / this.pageSize())),
+  readonly pagedStockItems = computed(() =>
+    paginateSlice(this.filteredStockItems(), this.page(), this.pageSize()),
   );
-
-  readonly safePage = computed(() => Math.min(Math.max(1, this.page()), this.totalPages()));
-
-  readonly pagedStockItems = computed(() => {
-    const sz = this.pageSize();
-    const start = (this.safePage() - 1) * sz;
-    return this.filteredStockItems().slice(start, start + sz);
-  });
 }

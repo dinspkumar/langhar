@@ -16,7 +16,6 @@ def test_dev_mode_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delattr(sys, "_MEIPASS", raising=False)
     monkeypatch.delenv("LANGHAR_DATA_DIR", raising=False)
     monkeypatch.delenv("LANGHAR_DB_PATH", raising=False)
-    monkeypatch.delenv("META_DB_PATH", raising=False)
     monkeypatch.delenv("LANGHAR_FRONTEND_DIST", raising=False)
 
     assert config.is_frozen() is False
@@ -37,7 +36,6 @@ def test_frozen_mode_windows_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     monkeypatch.setenv("LOCALAPPDATA", str(local_app_data))
     monkeypatch.delenv("LANGHAR_DATA_DIR", raising=False)
     monkeypatch.delenv("LANGHAR_DB_PATH", raising=False)
-    monkeypatch.delenv("META_DB_PATH", raising=False)
     monkeypatch.delenv("LANGHAR_FRONTEND_DIST", raising=False)
 
     assert config.is_frozen() is True
@@ -51,7 +49,6 @@ def test_langhar_data_dir_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     custom = tmp_path / "custom-data"
     monkeypatch.setenv("LANGHAR_DATA_DIR", str(custom))
     monkeypatch.delenv("LANGHAR_DB_PATH", raising=False)
-    monkeypatch.delenv("META_DB_PATH", raising=False)
 
     assert config.data_dir() == custom
     assert config.db_path() == custom / "langhar.db"

@@ -290,14 +290,18 @@
       }
 
       @case ('history') {
-        <app-sync-history-panel
-          [refreshTrigger]="historyRefreshTick()"
-          (startSyncRequested)="setTab('run')"
-        />
+        @defer (when activeTab() === 'history') {
+          <app-sync-history-panel
+            [refreshTrigger]="historyRefreshTick()"
+            (startSyncRequested)="setTab('run')"
+          />
+        }
       }
 
       @case ('backup') {
-        <app-backup-panel [fromDate]="fromDate()" [toDate]="toDate()" />
+        @defer (when activeTab() === 'backup') {
+          <app-backup-panel [fromDate]="fromDate()" [toDate]="toDate()" />
+        }
       }
     }
   </div>

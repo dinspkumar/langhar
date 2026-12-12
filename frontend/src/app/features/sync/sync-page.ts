@@ -37,7 +37,6 @@ function weekStartISO(today = new Date()): string {
 
 @Component({
   selector: 'app-sync-page',
-  standalone: true,
   imports: [FormsModule, RouterLink, SyncSteps, SyncHistoryPanel, BackupPanel],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './sync-page.css',

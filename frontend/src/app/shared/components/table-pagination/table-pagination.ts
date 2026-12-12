@@ -3,7 +3,6 @@ import { FormsModule } from '@angular/forms';
 
 @Component({
   selector: 'app-table-pagination',
-  standalone: true,
   imports: [FormsModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -76,4 +75,14 @@ export class TablePagination {
     this.pageSize.set(nextSize);
     this.page.set(1);
   }
+}
+
+/**
+ * Slices `items` for a 1-based `page` and `pageSize`, clamping out-of-range pages.
+ */
+export function paginateSlice<T>(items: readonly T[], page: number, pageSize: number): T[] {
+  const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const start = (safePage - 1) * pageSize;
+  return items.slice(start, start + pageSize);
 }

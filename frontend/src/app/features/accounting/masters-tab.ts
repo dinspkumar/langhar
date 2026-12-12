@@ -3,7 +3,6 @@ import { MasterGroup, SyncedCompany, TallyUnit } from '../../core/models/tally-d
 
 @Component({
   selector: 'app-masters-tab',
-  standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="masters-grid">

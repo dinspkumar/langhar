@@ -23,6 +23,8 @@ datas = [
 ]
 binaries = []
 
+# The launcher pins loop="asyncio", http="h11", ws="none", so the optional
+# uvicorn[standard] implementations are excluded below rather than bundled.
 hiddenimports = [
     "app",
     "app.main",
@@ -30,12 +32,10 @@ hiddenimports = [
     "sqlalchemy.dialects.sqlite",
     "uvicorn.logging",
     "uvicorn.loops",
-    "uvicorn.loops.auto",
+    "uvicorn.loops.asyncio",
     "uvicorn.protocols",
     "uvicorn.protocols.http",
-    "uvicorn.protocols.http.auto",
-    "uvicorn.protocols.websockets",
-    "uvicorn.protocols.websockets.auto",
+    "uvicorn.protocols.http.h11_impl",
     "uvicorn.lifespan",
     "uvicorn.lifespan.on",
     "reportlab.pdfbase._fontdata",
@@ -68,7 +68,9 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # uvicorn[standard] extras: not needed by the plain-HTTP launcher (its
+    # auto-protocol shims fall back to h11/asyncio when they are absent).
+    excludes=["uvloop", "httptools", "websockets", "watchfiles", "dotenv", "yaml"],
     noarchive=False,
 )
 

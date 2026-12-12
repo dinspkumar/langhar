@@ -1,14 +1,18 @@
 """Tests for company invoice profile settings and PDF generation endpoints."""
 
+from pathlib import Path
+
 from app.documents.common import (
     _format_header_address,
     build_company_header,
+    font_name,
     format_date,
     format_item_qty,
     format_item_qty_with_unit,
     indian_amount_in_words,
     indian_format,
     make_styles,
+    mono_font_name,
     pdf_density,
 )
 
@@ -197,3 +201,29 @@ def test_header_address_normalization_and_contact_strip():
     )
     full_strip = full_header[1]
     assert len(full_strip._cellvalues) == 3  # address row + tax row + contact row
+
+
+def test_font_names_resolved_once_without_repeated_stat(monkeypatch):
+    # Prime the resolution cache, then prove later lookups perform no
+    # filesystem probing at all.
+    expected = font_name(True)
+    assert mono_font_name(False)
+    monkeypatch.setattr(
+        Path,
+        "exists",
+        lambda self: (_ for _ in ()).throw(AssertionError("Path.exists called after caching")),
+    )
+    assert font_name(True) == expected
+    assert font_name(False)
+    assert mono_font_name(True)
+
+
+def test_make_styles_cached_per_item_font_size():
+    density = pdf_density()
+    first = make_styles(density)
+    second = make_styles(pdf_density())
+    assert first["itemCell"] is second["itemCell"]
+    assert first["companyName"] is second["companyName"]
+
+    other = make_styles({**density, "item_font_size": density["item_font_size"] + 1})
+    assert other["itemCell"] is not first["itemCell"]

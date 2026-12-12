@@ -138,7 +138,7 @@ def test_cancel_active_sync_run(client):
         tally_port=9000,
         from_date="2024-01-01",
         to_date="2024-02-15",
-    )
+    ).id
 
     result_holder: dict = {}
 
@@ -244,7 +244,6 @@ def _startup_runs(tmp_path, monkeypatch, enabled):
     from app.models.meta import TallyConfigRecord
 
     monkeypatch.setenv("LANGHAR_DB_PATH", str(tmp_path / "langhar.db"))
-    monkeypatch.delenv("META_DB_PATH", raising=False)
     monkeypatch.setenv("LANGHAR_AUTO_SYNC_ON_STARTUP", "1" if enabled else "0")
     for engine in meta_db._engines.values():
         engine.dispose()

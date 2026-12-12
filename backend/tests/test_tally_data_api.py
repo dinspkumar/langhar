@@ -21,7 +21,7 @@ def _seed_synced_data() -> None:
         from_date="2024-01-01",
         to_date="2024-02-15",
         company_name="Acme Traders",
-    )
+    ).id
     result = sync_engine.run_sync(
         run_id,
         tally_cfg={"host": "localhost", "port": 9000, "company": "Acme Traders"},
@@ -193,3 +193,21 @@ def test_voucher_pagination_search_and_sort(client):
     assert empty_search["total"] == 0
     assert empty_search["total_synced"] == 2
     assert empty_search["summary"]["distinct_parties"] == 0
+
+
+def test_voucher_search_substring_short_fallback_and_cross_column(client):
+    _seed_synced_data()
+
+    # Mid-token substring: FTS5 trigram path, both parties are "Acme Traders".
+    substring = client.get("/api/tally/vouchers", params={"q": "cme Trad"}).json()
+    assert substring["total"] == 2
+    assert substring["total_synced"] == 2
+
+    # Too short for trigrams: LIKE fallback must still match.
+    short = client.get("/api/tally/vouchers", params={"q": "ac"}).json()
+    assert short["total"] == 2
+
+    # A phrase spanning two columns matches neither column (old LIKE parity).
+    cross = client.get("/api/tally/vouchers", params={"q": "Acme Sales"}).json()
+    assert cross["total"] == 0
+    assert cross["total_synced"] == 2

@@ -37,14 +37,13 @@ def data_dir() -> Path:
 
 
 BACKEND_DIR = bundle_dir()
-DATA_DIR = data_dir()
 
 _DEFAULT_CORS_ORIGINS = ("http://localhost:4200", "http://127.0.0.1:4200")
 
 
 def db_path() -> Path:
     """SQLite database holding Tally config, company profile, sync history, and synced Tally data."""
-    raw = os.getenv("LANGHAR_DB_PATH") or os.getenv("META_DB_PATH")
+    raw = os.getenv("LANGHAR_DB_PATH")
     if raw:
         path = Path(raw).expanduser()
         if path.is_absolute():

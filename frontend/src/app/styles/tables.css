@@ -207,6 +207,17 @@ td.empty-table-state {
   font-variant-numeric: tabular-nums;
 }
 
+.tab-panel-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tab-panel-controls input {
+  min-width: 220px;
+}
+
 @media (max-width: 680px) {
   .search-field {
     align-items: stretch;
